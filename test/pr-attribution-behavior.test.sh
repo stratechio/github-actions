@@ -29,12 +29,12 @@ command -v awk >/dev/null 2>&1 \
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -213,7 +213,9 @@ class AttributionBehaviorTest(unittest.TestCase):
         ]:
             with self.subTest(bad=bad):
                 base, head = self.commit_range(f'feat: bad trailer\n\n{bad}\n')
-                self.assert_fail(f"has invalid trailer '{bad}'", base=base, head=head)
+                self.assert_fail(
+                    f"commit {head[:12]} has invalid trailer; expected exact 'Tool: <allowed-value>'",
+                    base=base, head=head)
 
     def test_exempt_author_email_patterns(self):
         base, head = self.commit_range(
@@ -394,15 +396,15 @@ class AttributionBehaviorTest(unittest.TestCase):
 
         # An invalid ERE fails closed even when the commit range is empty, and
         # names the entry by its position.
-        for exempt in (json.dumps(['(']), json.dumps(['^ok$', '['])):
+        for exempt in (json.dumps(['(']), json.dumps(['^ok$', '[']), json.dumps(['?bot'])):
             with self.subTest(exempt=exempt):
                 index = len(json.loads(exempt)) - 1
                 self.assert_policy_refused(
                     f'exempt-author-email-patterns[{index}] is not a valid extended regular expression',
                     base=self.base, head=self.base, exempt=exempt)
 
-        # A pattern that matches the empty string matches every address, so it
-        # would exempt every commit: refused, also on an empty range.
+        # Patterns that match the empty string are refused even on an empty
+        # range.
         # '-*' starts with '-': without -e grep would read it as options, exit 2,
         # and report a malformed expression instead.
         for exempt in (['x*'], ['(bot)?'], ['()'], ['^$'], ['.*'], ['-*'],
@@ -420,47 +422,37 @@ class AttributionBehaviorTest(unittest.TestCase):
                                         r'string|is not a valid extended regular expression)')
         self.assertEqual(result.stdout, '')
 
-    def assert_no_workflow_command(self, output):
-        # As the runner reads the log: lines end at '\r', '\n' or '\r\n'
-        # (StreamReader.ReadLine), and a command is a line that starts with
-        # '::' after leading whitespace is trimmed (ActionCommand.TryParseV2).
-        for line in re.split(rb'\r\n|\r|\n', output):
-            self.assertFalse(line.lstrip().startswith(b'::'), line)
+    def test_grep_diagnostic_fails_even_on_empty_range(self):
+        # A compiler diagnostic takes precedence over grep's no-match status.
+        # The test double pins this on platforms whose grep returns 2.
+        diagnostic = 'sample compiler diagnostic'
+        with tempfile.TemporaryDirectory() as fixture_dir:
+            grep = Path(fixture_dir) / 'grep'
+            grep.write_text(f"#!/bin/sh\nprintf '%s\\n' '{diagnostic}' >&2\nexit 1\n")
+            grep.chmod(0o755)
+            with patch.dict(os.environ, PATH=f"{fixture_dir}{os.pathsep}{os.environ['PATH']}"):
+                result = self.assert_policy_refused(
+                    'exempt-author-email-patterns[0] is not a valid extended regular expression',
+                    base=self.base, head=self.base, exempt=json.dumps(['^ok$']))
+        self.assertNotIn(diagnostic, result.stderr)
 
-    def test_echoed_commit_text_cannot_forge_workflow_commands(self):
-        # An invalid trailer is echoed, so its control characters must not
-        # reach the log.
-        base, head = self.commit_range(
-            'feat: forged command\n\nTool: x\r::error title=forged::injected\n')
-        result = self.invoke(base=base, head=head, raw=True)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertNotIn(b'\r', result.stdout)
-        self.assertIn(b"has invalid trailer 'Tool: x?::error title=forged::injected'",
-                      result.stdout)
-        self.assert_no_workflow_command(result.stdout + result.stderr)
+    def test_rejected_trailer_text_stays_out_of_logs(self):
+        marker = 'rejected-value-marker'
+        base, head = self.commit_range(f'feat: invalid value\n\nTool: {marker}\n')
+        result = self.assert_fail('has invalid trailer', base=base, head=head)
+        self.assertNotIn(marker, result.stdout)
+        self.assertNotIn(marker, result.stderr)
 
-        base, head = self.commit_range('feat: tab in value\n\nTool: al\tpha\x1b[31m\n')
-        self.assert_fail("has invalid trailer 'Tool: al?pha?[31m'", base=base, head=head)
-
-        # Every byte outside printable ASCII becomes '?', so a C1 control
-        # (U+0085, two bytes in UTF-8) or U+2028 is not echoed raw either.
-        base, head = self.commit_range('feat: unicode controls\n\nTool: x\u0085y\u2028z\n')
-        result = self.invoke(base=base, head=head, raw=True)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(b"has invalid trailer 'Tool: x??y???z'", result.stdout)
-        self.assertNotIn(b'\xc2\x85', result.stdout)
-        self.assertNotIn(b'\xe2\x80\xa8', result.stdout)
-
+    def test_remediation_hint_normalizes_ascii_controls(self):
         # The remediation hint is caller text, printed under the failure: a
         # bare carriage return or a tab in it is printed as '?', newlines still
         # split it into indented lines.
         base, head = self.commit_range('fix: no trailer\n')
         result = self.invoke(base=base, head=head, raw=True,
-                             hint='see docs\r::error::forged by hint\nsecond\tline')
+                             hint='see docs\rhere\nsecond\tline')
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertNotIn(b'\r', result.stdout)
-        self.assertIn(b'      see docs?::error::forged by hint\n      second?line\n', result.stdout)
-        self.assert_no_workflow_command(result.stdout + result.stderr)
+        self.assertIn(b'      see docs?here\n      second?line\n', result.stdout)
 
 
 MG_FAIL = 'refusing to pass this merge group unscanned.'

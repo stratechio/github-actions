@@ -29,7 +29,8 @@ inputs:
       commit's author email (%ae, never rewritten by .mailmap). A matching
       commit is exempt from the trailer requirement. Pass [] for no
       exemptions. Every expression is validated up front, even on an empty
-      range; an invalid one fails the run. Required, no default.
+      range. A grep diagnostic or a match on the empty string fails the run.
+      Required, no default.
     required: true
   remediation-hint:
     description: >-
@@ -115,27 +116,24 @@ runs:
           exit 1
         fi
 
-        # Each expression is tried once against an empty line, even on an empty
-        # range. Exit 1 (no match) is the only acceptable answer. Exit 2 or
-        # more is a malformed expression: a broken policy. Exit 0 means it
-        # matches the empty line and so every address: a slip such as a
-        # trailing '|' (accepted by GNU grep) or 'x*' would exempt every
-        # commit.
+        # Validate each expression even on an empty range. GNU grep can emit a
+        # compilation warning and still return 1 (no match), so require both a
+        # silent probe and exit 1. Refuse empty matches because expressions
+        # such as 'x*' can exempt every address.
         exempt_patterns=()
         i=0
         while IFS= read -r pat; do
           [ -n "$pat" ] || continue
           rc=0
-          grep -E -q -e "$pat" <<< '' 2>/dev/null || rc=$?
-          case "$rc" in
-            1) ;;
-            0)
-              echo "FAIL: pr-attribution: exempt-author-email-patterns[$i] matches the empty string, so it would exempt every commit." >&2
-              exit 1 ;;
-            *)
-              echo "FAIL: pr-attribution: exempt-author-email-patterns[$i] is not a valid extended regular expression (grep exit $rc)." >&2
-              exit 1 ;;
-          esac
+          diagnostic="$(grep -E -q -e "$pat" 2>&1 <<< '')" || rc=$?
+          if [ -n "$diagnostic" ] || [ "$rc" -gt 1 ]; then
+            echo "FAIL: pr-attribution: exempt-author-email-patterns[$i] is not a valid extended regular expression." >&2
+            exit 1
+          fi
+          if [ "$rc" -eq 0 ]; then
+            echo "FAIL: pr-attribution: exempt-author-email-patterns[$i] matches the empty string, which is disallowed." >&2
+            exit 1
+          fi
           exempt_patterns+=("$pat")
           i=$((i + 1))
         done <<< "$exempt_nl"
@@ -238,13 +236,9 @@ runs:
               } else if (matched_line in allowed) {
                 print "OK"
               } else {
-                # The line is commit text, echoed into the job log. The runner
-                # reads that log with StreamReader.ReadLine, which also ends a
-                # line at a bare carriage return, so an embedded one could
-                # start a forged workflow command ("::error ..."). Print every
-                # byte outside printable ASCII as "?", whatever the locale.
-                gsub(/[^ -~]/, "?", matched_line)
-                print "INVALID:" matched_line
+                # Keep rejected commit text out of the runner log, where
+                # GitHub Actions can interpret it as a workflow command.
+                print "INVALID"
               }
             }
           '
@@ -288,12 +282,12 @@ runs:
               fail=1
               echo "ERROR: commit $short has ${verdict#MULTIPLE:} '$TRAILER_KEY:' trailers in its final paragraph; expected exactly 1."
               ;;
-            INVALID:*)
+            INVALID)
               fail=1
-              echo "ERROR: commit $short has invalid trailer '${verdict#INVALID:}'; expected exact '$TRAILER_KEY: <allowed-value>'."
+              echo "ERROR: commit $short has invalid trailer; expected exact '$TRAILER_KEY: <allowed-value>'."
               ;;
             *)
-              echo "FAIL: pr-attribution: unexpected checker verdict '$verdict' for commit $short." >&2
+              echo "FAIL: pr-attribution: unexpected checker verdict for commit $short." >&2
               exit 1
               ;;
           esac
