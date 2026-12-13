@@ -231,10 +231,12 @@ class AttributionBehaviorTest(unittest.TestCase):
         base, head = self.commit_range(('build(deps): bump\n', BOT_EMAIL))
         self.assert_fail('has no trailer paragraph', base=base, head=head, exempt='[]')
 
-        # A pattern starting with '-' is not parsed as a grep option.
+        # A pattern starting with '-' is not parsed as a grep option, neither
+        # by the up-front validation nor by the match. (An anchored '^-...'
+        # would not start with '-' and would prove nothing.)
         base, head = self.commit_range(('chore: dash email\n', '-bot@example.invalid'))
         self.assert_pass(0, exempted=1, base=base, head=head,
-                         exempt=json.dumps(['^-bot@example\\.invalid$']))
+                         exempt=json.dumps(['-bot@example\\.invalid$']))
 
     def test_empty_and_isolated_commit_ranges_pass(self):
         # Empty range (BASE == HEAD) passes; landed dirty commits before BASE are ignored.
@@ -254,7 +256,8 @@ class AttributionBehaviorTest(unittest.TestCase):
                 self.assertIn("cannot scan this pull request's commit range", result.stderr)
                 self.assertEqual(result.stdout, SELF_TEST_LINE + '\n')
 
-        for event in ('', 'push', 'issue_comment'):
+        for event in ('', 'push', 'issue_comment', 'pull_request_target',
+                      'pull_request_review', 'PULL_REQUEST', 'pull_request '):
             with self.subTest(event=event):
                 result = self.invoke(event=event)
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -373,7 +376,7 @@ class AttributionBehaviorTest(unittest.TestCase):
                             json.dumps(['al\x00pha']), json.dumps(['al\tpha']),
                             json.dumps(['al\x7fpha']), json.dumps(['\x0balpha']),
                             # Unicode whitespace at either end.
-                            json.dumps([' alpha']), json.dumps(['alpha ']),
+                            json.dumps(['\u00a0alpha']), json.dumps(['alpha\u2003']),
                             # One document only: a second one escaped the checks.
                             '["alpha"] ["beta"]', '["alpha"]\n["beta"]',
                             '["alpha"] garbage'):
@@ -398,10 +401,35 @@ class AttributionBehaviorTest(unittest.TestCase):
                     f'exempt-author-email-patterns[{index}] is not a valid extended regular expression',
                     base=self.base, head=self.base, exempt=exempt)
 
+        # A pattern that matches the empty string matches every address, so it
+        # would exempt every commit: refused, also on an empty range.
+        # '-*' starts with '-': without -e grep would read it as options, exit 2,
+        # and report a malformed expression instead.
+        for exempt in (['x*'], ['(bot)?'], ['()'], ['^$'], ['.*'], ['-*'],
+                       ['^ok$', '^a@b$|()']):
+            with self.subTest(exempt=exempt):
+                self.assert_policy_refused(
+                    f'exempt-author-email-patterns[{len(exempt) - 1}] matches the empty string',
+                    base=self.base, head=self.base, exempt=json.dumps(exempt))
+        # A trailing '|' is an empty alternative: GNU grep accepts it (and it
+        # would match every address), BSD grep rejects it as malformed. Either
+        # way it is refused.
+        result = self.invoke(base=self.base, head=self.base, exempt=json.dumps(['^a@b$|']))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stderr, r'exempt-author-email-patterns\[0\] (matches the empty '
+                                        r'string|is not a valid extended regular expression)')
+        self.assertEqual(result.stdout, '')
+
+    def assert_no_workflow_command(self, output):
+        # As the runner reads the log: lines end at '\r', '\n' or '\r\n'
+        # (StreamReader.ReadLine), and a command is a line that starts with
+        # '::' after leading whitespace is trimmed (ActionCommand.TryParseV2).
+        for line in re.split(rb'\r\n|\r|\n', output):
+            self.assertFalse(line.lstrip().startswith(b'::'), line)
+
     def test_echoed_commit_text_cannot_forge_workflow_commands(self):
-        # The runner reads the job log with StreamReader.ReadLine, which ends a
-        # line at a bare '\r' as well as at '\n'. An invalid trailer is echoed,
-        # so its control characters must not reach the log.
+        # An invalid trailer is echoed, so its control characters must not
+        # reach the log.
         base, head = self.commit_range(
             'feat: forged command\n\nTool: x\r::error title=forged::injected\n')
         result = self.invoke(base=base, head=head, raw=True)
@@ -409,11 +437,30 @@ class AttributionBehaviorTest(unittest.TestCase):
         self.assertNotIn(b'\r', result.stdout)
         self.assertIn(b"has invalid trailer 'Tool: x?::error title=forged::injected'",
                       result.stdout)
-        for line in re.split(rb'\r\n|\r|\n', result.stdout + result.stderr):
-            self.assertFalse(line.startswith(b'::'), line)
+        self.assert_no_workflow_command(result.stdout + result.stderr)
 
         base, head = self.commit_range('feat: tab in value\n\nTool: al\tpha\x1b[31m\n')
         self.assert_fail("has invalid trailer 'Tool: al?pha?[31m'", base=base, head=head)
+
+        # Every byte outside printable ASCII becomes '?', so a C1 control
+        # (U+0085, two bytes in UTF-8) or U+2028 is not echoed raw either.
+        base, head = self.commit_range('feat: unicode controls\n\nTool: x\u0085y\u2028z\n')
+        result = self.invoke(base=base, head=head, raw=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(b"has invalid trailer 'Tool: x??y???z'", result.stdout)
+        self.assertNotIn(b'\xc2\x85', result.stdout)
+        self.assertNotIn(b'\xe2\x80\xa8', result.stdout)
+
+        # The remediation hint is caller text, printed under the failure: a
+        # bare carriage return or a tab in it is printed as '?', newlines still
+        # split it into indented lines.
+        base, head = self.commit_range('fix: no trailer\n')
+        result = self.invoke(base=base, head=head, raw=True,
+                             hint='see docs\r::error::forged by hint\nsecond\tline')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn(b'\r', result.stdout)
+        self.assertIn(b'      see docs?::error::forged by hint\n      second?line\n', result.stdout)
+        self.assert_no_workflow_command(result.stdout + result.stderr)
 
 
 MG_FAIL = 'refusing to pass this merge group unscanned.'
