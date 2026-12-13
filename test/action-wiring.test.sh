@@ -49,13 +49,18 @@ class AttributionWiringTest(unittest.TestCase):
         cls.action, cls.raw = load('pr-attribution')
         cls.steps = cls.action['runs']['steps']
 
-    def test_composite_with_required_patterns_and_optional_hint(self):
+    def test_composite_with_required_trailer_inputs_and_optional_exemptions(self):
         self.assertEqual(self.action['name'], 'pr-attribution')
         self.assertEqual(self.action['runs']['using'], 'composite')
-        self.assertEqual(set(self.action['inputs']), {'patterns', 'remediation-hint'})
-        patterns = self.action['inputs']['patterns']
-        self.assertEqual(patterns['required'], 'true')
-        self.assertNotIn('default', patterns, 'the policy comes only from the caller')
+        self.assertEqual(
+            set(self.action['inputs']),
+            {'trailer-key', 'allowed-values', 'exempt-author-email-patterns', 'remediation-hint'},
+        )
+        for name in ('trailer-key', 'allowed-values'):
+            spec = self.action['inputs'][name]
+            self.assertEqual(spec['required'], 'true', f'{name} must be required')
+            self.assertNotIn('default', spec, f'{name} policy comes only from the caller')
+        self.assertEqual(self.action['inputs']['exempt-author-email-patterns']['default'], '[]')
         self.assertEqual(self.action['inputs']['remediation-hint']['default'], '')
 
     def test_checkout_is_pinned_full_history_and_credential_free(self):
@@ -74,16 +79,14 @@ class AttributionWiringTest(unittest.TestCase):
         self.assertEqual(scan['shell'], 'bash')
         self.assertEqual(scan['env'], {
             'EVENT_NAME': '${{ github.event_name }}',
-            'PR_TITLE': '${{ github.event.pull_request.title }}',
-            'PR_BODY': '${{ github.event.pull_request.body }}',
             'BASE_SHA': '${{ github.event.pull_request.base.sha }}',
             'HEAD_SHA': '${{ github.event.pull_request.head.sha }}',
             'MG_HEAD_SHA': '${{ github.event.merge_group.head_sha }}',
             'MG_HEAD_REF': '${{ github.event.merge_group.head_ref }}',
             'MG_BASE_REF': '${{ github.event.merge_group.base_ref }}',
-            'REPOSITORY': '${{ github.repository }}',
-            'GH_TOKEN': "${{ github.event_name == 'merge_group' && github.token || '' }}",
-            'PATTERNS': '${{ inputs.patterns }}',
+            'TRAILER_KEY': '${{ inputs.trailer-key }}',
+            'ALLOWED_VALUES': '${{ inputs.allowed-values }}',
+            'EXEMPT_AUTHOR_EMAIL_PATTERNS': '${{ inputs.exempt-author-email-patterns }}',
             'REMEDIATION_HINT': '${{ inputs.remediation-hint }}',
         })
         self.assertNotIn('${{', scan['run'], 'untrusted interpolation in shell')

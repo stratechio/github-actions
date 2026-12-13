@@ -5,7 +5,7 @@ consuming repositories. Two actions ship today:
 
 | Action | Does | Caller job permissions |
 |---|---|---|
-| [`pr-attribution`](pr-attribution/action.yml) | Fails a pull request whose title, body, or own commit messages match any caller-supplied extended regular expression; on a merge-queue candidate, scans every commit the candidate would land and the queued pull request's title and body | `contents: read`; add `pull-requests: read` when the caller also triggers on `merge_group` |
+| [`pr-attribution`](pr-attribution/action.yml) | Requires every non-exempt commit in a pull request (`base..head`) or merge-queue candidate (`origin/<base>..head`) to carry exactly one caller-specified Git trailer with an allowed value in its final non-empty paragraph | `contents: read` |
 | [`pr-issue-labels`](pr-issue-labels/action.yml) | Copies the labels of the same-repository issues a pull request closes onto the pull request, additively, skipping caller-supplied label-name prefixes | `issues: read`, `pull-requests: write` |
 
 Every policy value is a required input with no default. The actions carry no organisation-specific
@@ -20,7 +20,7 @@ name: pr-attribution
 on:
   pull_request:
     branches: [main]
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
   merge_group:
     types: [checks_requested]
 concurrency:
@@ -31,16 +31,16 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      pull-requests: read
     steps:
-      - uses: stratechio/github-actions/pr-attribution@<40-hex commit sha> # v1.1.0
+      - uses: stratechio/github-actions/pr-attribution@<40-hex commit sha> # v2.0.0
         with:
-          patterns: |
+          trailer-key: Tool
+          allowed-values: '["alpha", "beta", "none"]'
+          exempt-author-email-patterns: |
             [
-              {"label": "work-in-progress marker", "pattern": "^wip:"},
-              {"label": "bot co-author trailer", "pattern": "co-authored-by:.*@bots\\.example\\.invalid"}
+              "^[0-9]+\\+example\\[bot\\]@users\\.noreply\\.github\\.com$"
             ]
-          remediation-hint: Remove the marker or trailer; see CONTRIBUTING.md.
+          remediation-hint: 'Add a "Tool: <alpha|beta|none>" trailer in the final paragraph of each commit; see CONTRIBUTING.md.'
 ```
 
 ```yaml
@@ -64,10 +64,10 @@ jobs:
 ```
 
 A composite action cannot add triggers or permissions: the caller lists every activity type its
-policy relies on (`edited` re-scans after a title or body change; `synchronize` re-scans new commits)
-and declares the permissions above. The `merge_group` trigger and `pull-requests: read` are needed
-only where a merge queue requires the check; without a queue the trigger never fires, but the
-permission still applies to every `pull_request` run of that job. `pr-issue-labels` reads the
+policy relies on (`synchronize` re-scans new commits; `edited` is not needed for `pr-attribution`
+because only commit messages are scanned) and declares the permissions above. The `merge_group`
+trigger is needed only where a merge queue requires the check; without a queue the trigger never
+fires, and `pr-attribution` needs only `contents: read` on both events. `pr-issue-labels` reads the
 closing links present at the triggering event; a link added later in the sidebar takes effect on the
 next `edited` run.
 
@@ -77,29 +77,22 @@ next `edited` run.
 
 | Input | Required | Meaning |
 |---|---|---|
-| `patterns` | yes | JSON array of `{"label", "pattern"}` objects. Each pattern is a POSIX extended regular expression matched case-insensitively (`grep -niE`, `LC_ALL=C`, so case folding is ASCII) against the title, the body, and the messages of the pull request's own commits (`base..head`). Backslashes are JSON-escaped: `\\.` for a literal dot. |
+| `trailer-key` | yes | Exact Git trailer key required in the final non-empty paragraph of each non-exempt commit (`^[A-Za-z][A-Za-z0-9-]*$`). |
+| `allowed-values` | yes | JSON array of non-empty single-line strings with no leading or trailing whitespace. Each non-exempt commit must have a second or later paragraph whose final non-empty paragraph contains exactly one line starting with `<trailer-key>:` (case-insensitive) matching `<trailer-key>: <value>` verbatim. Trailing `\r` is normalized and whitespace-only lines separate paragraphs. |
+| `exempt-author-email-patterns` | no | JSON array of POSIX extended regular expressions matched against each commit's author email (`%ae`). Matching commits skip the trailer check. Defaults to `[]`. Every expression is compiled up front even on empty commit ranges. |
 | `remediation-hint` | no | Text printed under the failure message. Empty means no hint. |
 
 #### Merge-queue candidates
 
-On a `merge_group` event the event carries no pull-request fields, so `pr-attribution` derives them:
+On a `merge_group` event the action validates the candidate without calling the GitHub API:
 
-- The pull request is the `<number>` in the candidate's ref,
+- The candidate's ref must match
   `refs/heads/gh-readonly-queue/<base branch>/pr-<number>-<sha>`, whose `<base branch>` must equal
-  the event's base ref. Its title and body are read from the REST API with the job's token, and it
-  must be open and target that base branch.
+  the event's base ref, and the candidate head SHA must be a 40-hex commit SHA.
 - The commit range is `origin/<base branch>..<candidate head>`: every commit the candidate would add
   to the base branch, including those of any entry queued ahead of it, and none already landed.
-- Each queue entry is scanned through its own candidate. With the `ALLGREEN` grouping strategy every
-  entry's candidate must pass, so every queued pull request's title and body is checked; with
-  `HEADGREEN` only the last entry's candidate gates a group, and earlier entries' titles and bodies
-  are covered only by their `pull_request` runs.
-- A title or body edited after its candidate's run is not re-checked before the merge; the
-  `edited` run checks the pull request, not the candidate. Under a rebase merge neither enters the
-  branch history.
-- An unparsable ref, a base mismatch, an unreadable, closed, or retargeted pull request, a missing
-  token, or an unresolvable range fails the run. Without `pull-requests: read` the API read may be
-  refused, and then every candidate fails.
+- An unparsable ref, a base mismatch, an invalid SHA, an unsupported event name, or an unresolvable
+  range fails the run.
 
 `pr-issue-labels`
 
@@ -108,9 +101,9 @@ On a `merge_group` event the event carries no pull-request fields, so `pr-attrib
 | `exclude-label-prefixes` | yes | Comma-separated label-name prefixes never copied; whitespace around entries is ignored. |
 
 Both actions fail closed: an empty or malformed policy, an unresolvable commit range, an invalid
-regular expression, a label or closing-issue list longer than one API page (100 entries), or any API
-error fails the run instead of passing it unscanned or half-labelled. The runner does not enforce a
-composite action's `required:` inputs, so the shell validates them itself.
+regular expression, an unsupported event, a label or closing-issue list longer than one API page
+(100 entries), or any API error fails the run instead of passing it unscanned or half-labelled. The
+runner does not enforce a composite action's `required:` inputs, so the shell validates them itself.
 
 ## Versioning
 
@@ -140,6 +133,7 @@ every caller at resolution, which surfaces as a failed required check rather tha
   selects another interpreter.
 - CI runs the suites and `actionlint` on every pull request; `self-check` additionally executes the
   pull request's own `pr-attribution` bytes through a local `uses: ./pr-attribution`.
+
 ### Release
 
 After a pull request has merged, tag the commit GitHub added to `main`. This repository uses

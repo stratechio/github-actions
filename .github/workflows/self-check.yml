@@ -8,7 +8,7 @@ name: self-check
 
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
 
 concurrency:
   group: self-check-${{ github.ref }}
@@ -25,6 +25,10 @@ jobs:
           persist-credentials: false
       - uses: ./pr-attribution
         with:
-          patterns: |
-            [{"label": "self-check marker", "pattern": "^self-check: forbidden$"}]
-          remediation-hint: Remove the self-check marker line from the title, body, or commit message.
+          trailer-key: Agent
+          allowed-values: '["claude", "codex", "gemini", "opencode", "copilot", "none"]'
+          exempt-author-email-patterns: |
+            [
+              "^[0-9]+\\+(dependabot|github-actions)\\[bot\\]@users\\.noreply\\.github\\.com$"
+            ]
+          remediation-hint: 'Add an "Agent: <claude|codex|gemini|opencode|copilot|none>" trailer in the final paragraph of each commit.'

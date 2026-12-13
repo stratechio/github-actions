@@ -25,8 +25,8 @@ changing the repository.
   required/default status, and semantics; the caller permissions each action needs; the trigger
   types a caller must list; exit semantics. See the README's Versioning section.
 - **Merge-queue candidates are first-class events.** `pr-attribution` scans a `merge_group`
-  candidate from `origin/<base>` to its head and reads the queued pull request's title and body from
-  the API; the workspace merge-queue rollout
+  candidate's commits from `origin/<base>` to its head without calling the GitHub API; the
+  workspace merge-queue rollout
   ([ADR-0099](https://github.com/stratechio/stratech-ops/blob/main/decisions/0099-native-merge-queue.md))
   relies on it. Never derive a candidate's range from `HEAD^1` or from the event's `base_sha`: on a
   rebase-method candidate they point at unlanded commits.
@@ -60,7 +60,7 @@ This repository is remote-first per the workspace decision record
 create session branches from `origin/main` in a dedicated worktree, publish them for pull-request
 review, and never merge locally. `main` is protected with required checks, required conversation
 resolution, linear history, and administrator enforcement; the merge method is rebase only. Commits
-follow Conventional Commits and carry no AI-authorship trailers.
+follow Conventional Commits and carry a standardized `Agent: <id>` trailer in their final paragraph.
 
 ## Workspace standards
 
