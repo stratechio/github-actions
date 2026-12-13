@@ -79,7 +79,7 @@ next `edited` run.
 |---|---|---|
 | `trailer-key` | yes | Exact Git trailer key required in the final non-empty paragraph of each non-exempt commit (`^[A-Za-z][A-Za-z0-9-]*$`). |
 | `allowed-values` | yes | JSON array of non-empty single-line strings with no leading or trailing whitespace. Each non-exempt commit must have a second or later paragraph whose final non-empty paragraph contains exactly one line starting with `<trailer-key>:` (case-insensitive) matching `<trailer-key>: <value>` verbatim. Trailing `\r` is normalized and whitespace-only lines separate paragraphs. |
-| `exempt-author-email-patterns` | no | JSON array of POSIX extended regular expressions matched against each commit's author email (`%ae`). Matching commits skip the trailer check. Defaults to `[]`. Every expression is compiled up front even on empty commit ranges. |
+| `exempt-author-email-patterns` | yes | One JSON array of POSIX extended regular expressions matched against each commit's author email (`%ae`); a matching commit skips the trailer check. Pass `[]` for no exemptions. Entries are non-empty strings without control characters, and every expression is compiled up front, even on an empty commit range. |
 | `remediation-hint` | no | Text printed under the failure message. Empty means no hint. |
 
 #### Merge-queue candidates

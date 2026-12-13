@@ -24,12 +24,12 @@ inputs:
     required: true
   exempt-author-email-patterns:
     description: >-
-      Optional JSON array of POSIX extended regular expressions matched against
-      each commit's author email (%ae). Matching commits are exempted from the
-      trailer requirement. Every expression is validated up front; invalid
-      expressions fail closed. Defaults to [] (no exemptions).
-    required: false
-    default: '[]'
+      JSON array of POSIX extended regular expressions matched against each
+      commit's author email (%ae, never rewritten by .mailmap). A matching
+      commit is exempt from the trailer requirement. Pass [] for no
+      exemptions. Every expression is validated up front, even on an empty
+      range; an invalid one fails the run. Required, no default.
+    required: true
   remediation-hint:
     description: >-
       Text appended to the failure message, for example a pointer to the
@@ -86,32 +86,40 @@ runs:
           exit 1
         fi
 
-        if ! ALLOWED_NL="$(printf '%s' "${ALLOWED_VALUES:-}" | jq -er '
-              if type == "array" and length > 0
-                 and all(.[]; type == "string" and length > 0
-                         and (test("[\\r\\n]") | not)
-                         and (test("^[ \\t\\f\\v]|[ \\t\\f\\v]$") | not))
-              then .[] else error("invalid allowed-values") end' 2>/dev/null)"; then
-          echo "FAIL: pr-attribution: 'allowed-values' must be a non-empty JSON array of trimmed single-line strings." >&2
+        # jq -s reads the whole input, so each JSON input must be exactly one
+        # document: without it jq would check and emit every concatenated
+        # document, and a later one would escape the checks. Control
+        # characters are refused outright: bash drops a NUL from a command
+        # substitution, and a newline would split one entry into two, so the
+        # policy applied would differ from the policy written.
+        if ! ALLOWED_NL="$(printf '%s' "${ALLOWED_VALUES:-}" | jq -sr '
+              if length == 1 and (.[0] | type) == "array" and (.[0] | length) > 0
+                 and all(.[0][]; type == "string" and length > 0
+                         and (test("[[:cntrl:]]") | not)
+                         and (test("^[[:space:]]|[[:space:]]$") | not))
+              then .[0][] else error("invalid allowed-values") end' 2>/dev/null)"; then
+          echo "FAIL: pr-attribution: 'allowed-values' must be one non-empty JSON array of non-empty strings without control characters or leading or trailing whitespace." >&2
           exit 1
         fi
         export ALLOWED_NL
 
-        exempt_input="${EXEMPT_AUTHOR_EMAIL_PATTERNS:-}"
-        [ -n "$exempt_input" ] || exempt_input='[]'
-        if ! exempt_count="$(printf '%s' "$exempt_input" | jq -e '
-              if type == "array"
-                 and all(.[]; type == "string" and length > 0
-                         and (test("[\\r\\n]") | not))
-              then length else error("invalid exempt-author-email-patterns") end' 2>/dev/null)"; then
-          echo "FAIL: pr-attribution: 'exempt-author-email-patterns' must be a JSON array of non-empty single-line strings." >&2
+        # Required like every policy input: an omitted list is refused, not
+        # read as "no exemptions"; [] says that explicitly.
+        if ! exempt_nl="$(printf '%s' "${EXEMPT_AUTHOR_EMAIL_PATTERNS:-}" | jq -sr '
+              if length == 1 and (.[0] | type) == "array"
+                 and all(.[0][]; type == "string" and length > 0
+                         and (test("[[:cntrl:]]") | not))
+              then .[0][] else error("invalid exempt-author-email-patterns") end' 2>/dev/null)"; then
+          echo "FAIL: pr-attribution: 'exempt-author-email-patterns' must be one JSON array ([] for no exemptions) of non-empty strings without control characters." >&2
           exit 1
         fi
 
+        # grep exits 2 on a malformed expression, before reading any input:
+        # that is a broken policy, so it fails the run even on an empty range.
         exempt_patterns=()
         i=0
-        while [ "$i" -lt "$exempt_count" ]; do
-          pat="$(printf '%s' "$exempt_input" | jq -r --argjson i "$i" '.[$i]')"
+        while IFS= read -r pat; do
+          [ -n "$pat" ] || continue
           rc=0
           printf '' | grep -E -q -e "$pat" 2>/dev/null || rc=$?
           if [ "$rc" -ge 2 ]; then
@@ -120,7 +128,7 @@ runs:
           fi
           exempt_patterns+=("$pat")
           i=$((i + 1))
-        done
+        done <<< "$exempt_nl"
 
         # Resolve a commit range into its full commit SHAs in chronological
         # order. Fail closed: an unresolvable revision aborts rather than
@@ -220,6 +228,12 @@ runs:
               } else if (matched_line in allowed) {
                 print "OK"
               } else {
+                # The line is commit text, echoed into the job log. The runner
+                # reads that log with StreamReader.ReadLine, which also ends a
+                # line at a bare carriage return, so an embedded one could
+                # start a forged workflow command ("::error ..."). Print every
+                # control character as "?".
+                gsub(/[[:cntrl:]]/, "?", matched_line)
                 print "INVALID:" matched_line
               }
             }
@@ -237,7 +251,7 @@ runs:
           is_exempt=0
           if [ "${#exempt_patterns[@]}" -gt 0 ]; then
             for pat in "${exempt_patterns[@]}"; do
-              if printf '%s\n' "$email" | grep -E -q -e "$pat"; then
+              if grep -E -q -e "$pat" <<< "$email"; then
                 is_exempt=1
                 break
               fi
