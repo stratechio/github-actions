@@ -49,18 +49,18 @@ class AttributionWiringTest(unittest.TestCase):
         cls.action, cls.raw = load('pr-attribution')
         cls.steps = cls.action['runs']['steps']
 
-    def test_composite_with_required_trailer_inputs_and_optional_exemptions(self):
+    def test_composite_with_required_policy_inputs_and_optional_hint(self):
         self.assertEqual(self.action['name'], 'pr-attribution')
         self.assertEqual(self.action['runs']['using'], 'composite')
         self.assertEqual(
             set(self.action['inputs']),
             {'trailer-key', 'allowed-values', 'exempt-author-email-patterns', 'remediation-hint'},
         )
-        for name in ('trailer-key', 'allowed-values'):
+        for name in ('trailer-key', 'allowed-values', 'exempt-author-email-patterns'):
             spec = self.action['inputs'][name]
             self.assertEqual(spec['required'], 'true', f'{name} must be required')
             self.assertNotIn('default', spec, f'{name} policy comes only from the caller')
-        self.assertEqual(self.action['inputs']['exempt-author-email-patterns']['default'], '[]')
+        self.assertEqual(self.action['inputs']['remediation-hint']['required'], 'false')
         self.assertEqual(self.action['inputs']['remediation-hint']['default'], '')
 
     def test_checkout_is_pinned_full_history_and_credential_free(self):

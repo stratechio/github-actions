@@ -29,6 +29,7 @@ command -v awk >/dev/null 2>&1 \
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,10 @@ SELF_TEST_LINE = 'pr-attribution: self-test OK (an unresolvable range fails clos
 FAIL_LINE = f"FAIL: one or more commits do not carry a valid '{KEY}:' trailer."
 BOT_EMAIL = '12345+example[bot]@users.noreply.github.com'
 OTHER_BOT_EMAIL = '99999+other[bot]@users.noreply.github.com'
+# Each policy input's own refusal, as the shell prints it on stderr.
+KEY_REFUSAL = "FAIL: pr-attribution: 'trailer-key' must match"
+ALLOWED_REFUSAL = "FAIL: pr-attribution: 'allowed-values' must be one non-empty JSON array"
+EXEMPT_REFUSAL = "FAIL: pr-attribution: 'exempt-author-email-patterns' must be one JSON array"
 
 
 class AttributionBehaviorTest(unittest.TestCase):
@@ -100,14 +105,20 @@ class AttributionBehaviorTest(unittest.TestCase):
         return base, head
 
     def invoke(self, base=None, head=None, event='pull_request', key=KEY, allowed=ALLOWED,
-               exempt=EXEMPT, hint=''):
+               exempt=EXEMPT, hint='', raw=False):
+        # exempt=None leaves the variable unset, as an omitted input would be.
+        # raw=True returns bytes: text mode would fold a bare '\r' into '\n'.
         env = dict(os.environ, EVENT_NAME=event,
                    BASE_SHA=self.base if base is None else base,
                    HEAD_SHA=self.clean_head if head is None else head,
                    MG_HEAD_SHA='', MG_HEAD_REF='', MG_BASE_REF='',
                    TRAILER_KEY=key, ALLOWED_VALUES=allowed,
                    EXEMPT_AUTHOR_EMAIL_PATTERNS=exempt, REMEDIATION_HINT=hint)
+        if exempt is None:
+            del env['EXEMPT_AUTHOR_EMAIL_PATTERNS']
         args = ['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', self.shell]
+        if raw:
+            return subprocess.run(args, cwd=self.root, env=env, input=b'', capture_output=True)
         return subprocess.run(args, cwd=self.root, env=env, input='', text=True,
                               capture_output=True)
 
@@ -215,10 +226,10 @@ class AttributionBehaviorTest(unittest.TestCase):
         base, head = self.commit_range(('feat: unlisted bot commit\n', OTHER_BOT_EMAIL))
         self.assert_fail('has no trailer paragraph', base=base, head=head)
 
-        # Empty exemptions enforce even on BOT_EMAIL.
+        # An explicit [] exempts nobody, BOT_EMAIL included. An empty or
+        # omitted input is a policy error (test_invalid_policy_inputs_fail_closed).
         base, head = self.commit_range(('build(deps): bump\n', BOT_EMAIL))
         self.assert_fail('has no trailer paragraph', base=base, head=head, exempt='[]')
-        self.assert_fail('has no trailer paragraph', base=base, head=head, exempt='')
 
         # A pattern starting with '-' is not parsed as a grep option.
         base, head = self.commit_range(('chore: dash email\n', '-bot@example.invalid'))
@@ -273,37 +284,70 @@ class AttributionBehaviorTest(unittest.TestCase):
         result = self.assert_pass(1, hint=hint)
         self.assertNotIn('Add the required trailer.', result.stdout + result.stderr)
 
+    def assert_policy_refused(self, message, **inputs):
+        # A policy refusal happens before any commit is read: nothing on
+        # stdout, the input's own message on stderr.
+        result = self.invoke(**inputs)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertEqual(result.stdout, '')
+        return result
+
     def test_invalid_policy_inputs_fail_closed(self):
         for bad_key in ('', '1Tool', '-Tool', 'Tool Key', 'Tool:x', 'Tool.*', 'Tool\nNext'):
             with self.subTest(bad_key=bad_key):
-                result = self.invoke(key=bad_key)
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("'trailer-key'", result.stderr)
-                self.assertNotIn('pr-attribution: OK', result.stdout)
+                self.assert_policy_refused(KEY_REFUSAL, key=bad_key)
 
-        for bad_allowed in ('', 'not json', '[]', '{}', json.dumps(['']),
+        for bad_allowed in ('', 'not json', 'null', '[]', '{}', json.dumps(['']),
                             json.dumps([' alpha']), json.dumps(['alpha ']),
                             json.dumps(['two\nlines']), json.dumps(['cr\rline']),
-                            json.dumps([1]), json.dumps('alpha')):
+                            json.dumps([1]), json.dumps('alpha'),
+                            # Control characters anywhere: a NUL would be
+                            # dropped by bash, so 'al\0pha' would allow 'alpha'.
+                            json.dumps(['al\x00pha']), json.dumps(['al\tpha']),
+                            json.dumps(['al\x7fpha']), json.dumps(['\x0balpha']),
+                            # Unicode whitespace at either end.
+                            json.dumps([' alpha']), json.dumps(['alpha ']),
+                            # One document only: a second one escaped the checks.
+                            '["alpha"] ["beta"]', '["alpha"]\n["beta"]',
+                            '["alpha"] garbage'):
             with self.subTest(bad_allowed=bad_allowed):
-                result = self.invoke(allowed=bad_allowed)
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("'allowed-values'", result.stderr)
-                self.assertNotIn('pr-attribution: OK', result.stdout)
+                self.assert_policy_refused(ALLOWED_REFUSAL, allowed=bad_allowed)
 
-        for bad_exempt in ('not json', '{}', json.dumps(['']),
-                           json.dumps(['two\nlines']), json.dumps([1])):
+        for bad_exempt in (None, '', 'not json', 'null', '{}', json.dumps(['']),
+                           json.dumps(['two\nlines']), json.dumps(['a\rb']),
+                           json.dumps(['a\x00b']), json.dumps(['a\tb']), json.dumps([1]),
+                           # A second document once skipped validation, so
+                           # its invalid expression passed unchecked.
+                           '[] []', '["^x$"] ["("]'):
             with self.subTest(bad_exempt=bad_exempt):
-                result = self.invoke(exempt=bad_exempt)
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn("'exempt-author-email-patterns'", result.stderr)
-                self.assertNotIn('pr-attribution: OK', result.stdout)
+                self.assert_policy_refused(EXEMPT_REFUSAL, exempt=bad_exempt)
 
-        # Invalid ERE must fail closed even when the commit range is empty.
-        result = self.invoke(base=self.base, head=self.base, exempt=json.dumps(['(']))
+        # An invalid ERE fails closed even when the commit range is empty, and
+        # names the entry by its position.
+        for exempt in (json.dumps(['(']), json.dumps(['^ok$', '['])):
+            with self.subTest(exempt=exempt):
+                index = len(json.loads(exempt)) - 1
+                self.assert_policy_refused(
+                    f'exempt-author-email-patterns[{index}] is not a valid extended regular expression',
+                    base=self.base, head=self.base, exempt=exempt)
+
+    def test_echoed_commit_text_cannot_forge_workflow_commands(self):
+        # The runner reads the job log with StreamReader.ReadLine, which ends a
+        # line at a bare '\r' as well as at '\n'. An invalid trailer is echoed,
+        # so its control characters must not reach the log.
+        base, head = self.commit_range(
+            'feat: forged command\n\nTool: x\r::error title=forged::injected\n')
+        result = self.invoke(base=base, head=head, raw=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('not a valid extended regular expression', result.stderr)
-        self.assertNotIn('pr-attribution: OK', result.stdout)
+        self.assertNotIn(b'\r', result.stdout)
+        self.assertIn(b"has invalid trailer 'Tool: x?::error title=forged::injected'",
+                      result.stdout)
+        for line in re.split(rb'\r\n|\r|\n', result.stdout + result.stderr):
+            self.assertFalse(line.startswith(b'::'), line)
+
+        base, head = self.commit_range('feat: tab in value\n\nTool: al\tpha\x1b[31m\n')
+        self.assert_fail("has invalid trailer 'Tool: al?pha?[31m'", base=base, head=head)
 
 
 MG_FAIL = 'refusing to pass this merge group unscanned.'
