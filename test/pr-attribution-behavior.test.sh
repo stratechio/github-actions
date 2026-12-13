@@ -284,6 +284,72 @@ class AttributionBehaviorTest(unittest.TestCase):
         result = self.assert_pass(1, hint=hint)
         self.assertNotIn('Add the required trailer.', result.stdout + result.stderr)
 
+    def merge_range(self, merge_message):
+        # base -> side commit, base -> main commit, then a --no-ff merge of the
+        # two: base..merge holds both parents and the merge commit itself.
+        base = self.git('rev-parse', 'HEAD')
+        side = self.commit('feat: side change\n\nTool: alpha\n')
+        self.git('checkout', '-q', '--detach', base)
+        self.commit('feat: main change\n\nTool: beta\n')
+        msg_file = self.root / '.git' / 'test-merge-msg'
+        msg_file.write_bytes(merge_message.encode('utf-8'))
+        self.git('merge', '--no-ff', '-q', '--cleanup=verbatim', '-F', str(msg_file), side)
+        return base, self.git('rev-parse', 'HEAD')
+
+    def test_merge_commits_need_the_trailer(self):
+        # A merge commit is a commit of the range like any other. GitHub's
+        # "Update branch" merge writes one without a trailer.
+        base, head = self.merge_range("Merge branch 'main' into feature\n")
+        self.assert_fail('has no trailer paragraph', base=base, head=head)
+
+        base, head = self.merge_range("Merge branch 'main' into feature\n\nTool: none\n")
+        self.assert_pass(3, base=base, head=head)
+
+    def test_mailmap_cannot_grant_or_remove_an_exemption(self):
+        # The exemption reads %ae, which .mailmap never rewrites (%aE would).
+        # A pull request can add a .mailmap; it must not change who is exempt.
+        mailmap = self.root / '.mailmap'
+        self.addCleanup(mailmap.unlink, missing_ok=True)
+        mailmap.write_text(f'Bot <{BOT_EMAIL}> <dev@example.invalid>\n'
+                           f'Dev <dev@example.invalid> <{BOT_EMAIL}>\n')
+        base, head = self.commit_range('feat: human commit mapped to the bot\n')
+        self.assert_fail('has no trailer paragraph', base=base, head=head)
+
+        base, head = self.commit_range(('build(deps): bot commit mapped to a human\n', BOT_EMAIL))
+        self.assert_pass(0, exempted=1, base=base, head=head)
+
+    def test_key_lookalikes_neither_satisfy_nor_count(self):
+        # Only a line that starts with "<key>:" in any case is a trailer line.
+        # A longer key, an indented line, or a space before the colon is not.
+        for lookalike in ('Tool-Session: alpha', '  Tool: alpha', '\tTool: alpha',
+                          'Tool : alpha', 'Toolbox: alpha'):
+            with self.subTest(lookalike=lookalike):
+                base, head = self.commit_range(f'feat: lookalike\n\n{lookalike}\n')
+                self.assert_fail("is missing required 'Tool: <value>' trailer",
+                                 base=base, head=head)
+
+                base, head = self.commit_range(
+                    f'feat: lookalike beside a valid trailer\n\n{lookalike}\nTool: alpha\n')
+                self.assert_pass(1, base=base, head=head)
+
+    def test_footer_edge_cases(self):
+        # Prose in an earlier paragraph neither satisfies nor fails the check.
+        base, head = self.commit_range(
+            'docs: quote trailers in the body\n\nTool: bogus\nTool: beta\n\nTool: alpha\n')
+        self.assert_pass(1, base=base, head=head)
+
+        # No trailing newline, with LF or CRLF line endings.
+        for msg in ('feat: no final newline\n\nTool: alpha',
+                    'feat: no final newline\r\n\r\nTool: alpha'):
+            with self.subTest(msg=msg):
+                base, head = self.commit_range(msg)
+                self.assert_pass(1, base=base, head=head)
+
+        # A trailer on the line after the subject is part of the subject
+        # paragraph, so the commit has no trailer paragraph at all.
+        base, head = self.commit_range('feat: trailer glued to the subject\nTool: alpha\n')
+        self.assert_fail('has no trailer paragraph', base=base, head=head)
+
     def assert_policy_refused(self, message, **inputs):
         # A policy refusal happens before any commit is read: nothing on
         # stdout, the input's own message on stderr.
