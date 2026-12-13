@@ -115,18 +115,27 @@ runs:
           exit 1
         fi
 
-        # grep exits 2 on a malformed expression, before reading any input:
-        # that is a broken policy, so it fails the run even on an empty range.
+        # Each expression is tried once against an empty line, even on an empty
+        # range. Exit 1 (no match) is the only acceptable answer. Exit 2 or
+        # more is a malformed expression: a broken policy. Exit 0 means it
+        # matches the empty line and so every address: a slip such as a
+        # trailing '|' (accepted by GNU grep) or 'x*' would exempt every
+        # commit.
         exempt_patterns=()
         i=0
         while IFS= read -r pat; do
           [ -n "$pat" ] || continue
           rc=0
-          printf '' | grep -E -q -e "$pat" 2>/dev/null || rc=$?
-          if [ "$rc" -ge 2 ]; then
-            echo "FAIL: pr-attribution: exempt-author-email-patterns[$i] is not a valid extended regular expression (grep exit $rc)." >&2
-            exit 1
-          fi
+          grep -E -q -e "$pat" <<< '' 2>/dev/null || rc=$?
+          case "$rc" in
+            1) ;;
+            0)
+              echo "FAIL: pr-attribution: exempt-author-email-patterns[$i] matches the empty string, so it would exempt every commit." >&2
+              exit 1 ;;
+            *)
+              echo "FAIL: pr-attribution: exempt-author-email-patterns[$i] is not a valid extended regular expression (grep exit $rc)." >&2
+              exit 1 ;;
+          esac
           exempt_patterns+=("$pat")
           i=$((i + 1))
         done <<< "$exempt_nl"
@@ -233,8 +242,8 @@ runs:
                 # reads that log with StreamReader.ReadLine, which also ends a
                 # line at a bare carriage return, so an embedded one could
                 # start a forged workflow command ("::error ..."). Print every
-                # control character as "?".
-                gsub(/[[:cntrl:]]/, "?", matched_line)
+                # byte outside printable ASCII as "?", whatever the locale.
+                gsub(/[^ -~]/, "?", matched_line)
                 print "INVALID:" matched_line
               }
             }
@@ -294,7 +303,13 @@ runs:
           echo ""
           echo "FAIL: one or more commits do not carry a valid '$TRAILER_KEY:' trailer."
           if [ -n "${REMEDIATION_HINT:-}" ]; then
-            printf '%s\n' "$REMEDIATION_HINT" | sed 's/^/      /'
+            # The hint is the caller's own text, printed as written apart from
+            # the indent. ASCII control characters other than newline are
+            # printed as "?", so a bare carriage return cannot split a line
+            # where the caller wrote none. The indent alone does not stop a
+            # line from being read as a workflow command: the runner trims
+            # leading whitespace before it looks for "::".
+            printf '%s\n' "$REMEDIATION_HINT" | tr '\001-\011\013-\037\177' '?' | sed 's/^/      /'
           fi
           exit 1
         fi
