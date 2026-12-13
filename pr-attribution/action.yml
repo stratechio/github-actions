@@ -3,24 +3,25 @@ description: >-
   Require every non-exempt commit in a pull request (base..head) or merge-queue
   candidate (origin/<base>..head) to carry exactly one caller-specified Git
   trailer with an allowed value in its final non-empty paragraph. Policy-free:
-  the trailer key, allowed values, and optional bot author-email exemptions are
+  the trailer key, the allowed values, and the author-email exemptions are
   caller inputs.
 author: Stratech GmbH
 
 inputs:
   trailer-key:
     description: >-
-      Exact Git trailer key required in the final non-empty paragraph of each
-      non-exempt commit message (for example, "Agent"). Must match
+      Git trailer key required in the final non-empty paragraph of each
+      non-exempt commit message, for example "Tool". Must match
       ^[A-Za-z][A-Za-z0-9-]*$. Required, no default.
     required: true
   allowed-values:
     description: >-
-      JSON array of non-empty single-line allowed trailer values with no
-      leading or trailing whitespace. A commit passes when its final non-empty
-      paragraph contains exactly one line matching the trailer key
-      (case-insensitively) and that line equals "<trailer-key>: <value>"
-      verbatim for one allowed value. Required, no default.
+      One non-empty JSON array of allowed trailer values: non-empty strings
+      without control characters or leading or trailing whitespace. A commit
+      passes when its final non-empty paragraph holds exactly one line that
+      starts with "<trailer-key>:" (compared case-insensitively) and that line
+      equals "<trailer-key>: <value>" byte for byte for one allowed value.
+      Required, no default.
     required: true
   exempt-author-email-patterns:
     description: >-

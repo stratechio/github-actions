@@ -77,10 +77,44 @@ next `edited` run.
 
 | Input | Required | Meaning |
 |---|---|---|
-| `trailer-key` | yes | Exact Git trailer key required in the final non-empty paragraph of each non-exempt commit (`^[A-Za-z][A-Za-z0-9-]*$`). |
-| `allowed-values` | yes | JSON array of non-empty single-line strings with no leading or trailing whitespace. Each non-exempt commit must have a second or later paragraph whose final non-empty paragraph contains exactly one line starting with `<trailer-key>:` (case-insensitive) matching `<trailer-key>: <value>` verbatim. Trailing `\r` is normalized and whitespace-only lines separate paragraphs. |
+| `trailer-key` | yes | The trailer key, matching `^[A-Za-z][A-Za-z0-9-]*$`. |
+| `allowed-values` | yes | One non-empty JSON array of the values the trailer may carry. Each value is a non-empty string without control characters and without leading or trailing whitespace. |
 | `exempt-author-email-patterns` | yes | One JSON array of POSIX extended regular expressions matched against each commit's author email (`%ae`); a matching commit skips the trailer check. Pass `[]` for no exemptions. Entries are non-empty strings without control characters, and every expression is compiled up front, even on an empty commit range. |
 | `remediation-hint` | no | Text printed under the failure message. Empty means no hint. |
+
+#### The trailer rule
+
+Each commit in the range whose author email matches no exemption pattern must pass these steps:
+
+1. The message splits into paragraphs at blank lines. A line holding only whitespace counts as
+   blank, and a trailing carriage return is dropped from every line, so CRLF messages pass.
+2. The first paragraph is the subject. A message without a paragraph after it fails, and so does a
+   trailer written on the line directly after the subject.
+3. In the final paragraph, a trailer line is a line that starts with `<trailer-key>:`, compared
+   case-insensitively. There must be exactly one: none fails, and two or more fail. A line that
+   only resembles one (a longer key such as `<trailer-key>-Id:`, an indented line, or a space before
+   the colon) is ignored, and so is any line in an earlier paragraph.
+4. That line must equal `<trailer-key>: <value>` byte for byte for one of `allowed-values`: the
+   key's exact case, one space, and nothing after the value.
+
+Other lines may share the final paragraph, such as `Closes #12` or `Signed-off-by: ...`. A merge
+commit in the range is checked like any other commit. GitHub's "Update branch" merge writes one
+without a trailer, so update the branch with rebase instead. The trailer is the commit author's own
+statement: the action checks that it is present and well formed, not that it is true. An error
+names each failing commit by its short SHA; commit text it echoes has every control character
+replaced with `?`, so a commit message cannot inject a workflow command into the job log.
+
+#### Exemptions
+
+Each `exempt-author-email-patterns` entry is matched with `grep -E` against the author email the
+commit records (`%ae`; `.mailmap` is not applied). Whoever creates a commit chooses that email, so an
+exemption spares automated authors the rule; it does not authenticate them. Anchor each pattern
+(`^...$`) so it matches the whole address.
+
+#### Events
+
+`pull_request` checks the pull request's own commits, `base.sha..head.sha`. `merge_group` checks a
+merge-queue candidate, as below. Every other event fails the run, `pull_request_target` included.
 
 #### Merge-queue candidates
 
@@ -91,8 +125,22 @@ On a `merge_group` event the action validates the candidate without calling the 
   the event's base ref, and the candidate head SHA must be a 40-hex commit SHA.
 - The commit range is `origin/<base branch>..<candidate head>`: every commit the candidate would add
   to the base branch, including those of any entry queued ahead of it, and none already landed.
-- An unparsable ref, a base mismatch, an invalid SHA, an unsupported event name, or an unresolvable
-  range fails the run.
+- Use the rebase merge method. With the merge or squash method GitHub writes the candidate's own
+  commit message, which fails the rule unless it ends with a valid trailer.
+- An unparsable ref, a base mismatch, an invalid SHA, or an unresolvable range fails the run.
+
+#### Upgrading from v1
+
+v1 failed a pull request whose title, body, or commit messages matched caller-supplied patterns.
+v2 checks commit messages only, for the trailer above. To move a caller from v1 to v2:
+
+1. Replace `patterns` with `trailer-key`, `allowed-values`, and `exempt-author-email-patterns`
+   (`[]` for none). Nothing in v2 replaces the pattern scan.
+2. Drop `pull-requests: read` from the job's permissions; v2 makes no API call.
+3. Drop `edited` from the `pull_request` types if it was there only for this check: v2 reads no
+   title or body, so an edit only repeats the same result.
+4. Before the upgraded check is required, give every commit of each open pull request the trailer,
+   or that pull request fails.
 
 `pr-issue-labels`
 
@@ -100,10 +148,11 @@ On a `merge_group` event the action validates the candidate without calling the 
 |---|---|---|
 | `exclude-label-prefixes` | yes | Comma-separated label-name prefixes never copied; whitespace around entries is ignored. |
 
-Both actions fail closed: an empty or malformed policy, an unresolvable commit range, an invalid
-regular expression, an unsupported event, a label or closing-issue list longer than one API page
-(100 entries), or any API error fails the run instead of passing it unscanned or half-labelled. The
-runner does not enforce a composite action's `required:` inputs, so the shell validates them itself.
+Both actions fail closed: an empty or malformed policy (a JSON input holding more than one document
+included), an unresolvable commit range, an invalid regular expression, an unsupported event, a
+label or closing-issue list longer than one API page (100 entries), or any API error fails the run
+instead of passing it unscanned or half-labelled. The runner does not enforce a composite action's
+`required:` inputs, so the shell validates them itself.
 
 ## Versioning
 
