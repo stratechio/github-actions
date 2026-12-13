@@ -81,7 +81,7 @@ next `edited` run.
 |---|---|---|
 | `trailer-key` | yes | The trailer key, matching `^[A-Za-z][A-Za-z0-9-]*$`. |
 | `allowed-values` | yes | One non-empty JSON array of the values the trailer may carry. Each value is a non-empty string without control characters and without leading or trailing whitespace. |
-| `exempt-author-email-patterns` | yes | One JSON array of POSIX extended regular expressions matched against each commit's author email (`%ae`); a matching commit skips the trailer check. Pass `[]` for no exemptions. Entries are non-empty strings without control characters, and every expression is compiled up front, even on an empty commit range. |
+| `exempt-author-email-patterns` | yes | One JSON array of POSIX extended regular expressions matched against each commit's author email (`%ae`); a matching commit skips the trailer check. Pass `[]` for no exemptions. Entries are non-empty strings without control characters. Every expression is compiled up front, even on an empty commit range, and any grep diagnostic fails validation. |
 | `remediation-hint` | no | Text printed under the failure message as written, each line indented; any ASCII control character other than a newline is printed as `?`. Empty means no hint. |
 
 #### The trailer rule
@@ -104,20 +104,18 @@ The rule reads lines, not Git's trailer syntax. Other lines may share the final 
 `Closes #N` or `Signed-off-by: ...`, and an indented line after the trailer is ignored, where Git
 would read it as a continuation of the trailer's value. A merge commit in the range is checked like
 any other commit. GitHub's "Update branch" merge writes one without a trailer, so update the branch
-with rebase instead. The trailer is the commit author's own statement: the action checks that it is
-present and well formed, not that it is true. An error names each failing commit by its short SHA;
-commit text it echoes has every byte outside printable ASCII replaced with `?`, so a commit message
-cannot inject a workflow command into the job log.
+with rebase instead. The trailer records the commit author's own statement. The action checks for
+its presence and validates the format. For an invalid trailer, the error reports only the commit's
+short SHA and the expected trailer format.
 
 #### Exemptions
 
 Each `exempt-author-email-patterns` entry is matched with `grep -E` against the author email the
 commit records (`%ae`; `.mailmap` is not applied). Whoever creates a commit chooses that email, so an
 exemption spares automated authors the rule; it does not authenticate them. Anchor each pattern
-(`^...$`) so it matches the whole address. A pattern that matches the empty string, such as `x*` or
-one ending in an empty alternative (`a|`), would match every address and is refused. Other
-catch-all patterns, such as `.` or `@`, match every address without matching the empty string;
-the action cannot tell them from a deliberate policy, so anchoring stays the caller's job.
+(`^...$`) so it matches the whole address. The action refuses patterns that match the empty string
+because patterns such as `x*` can exempt every address. Review patterns that only match non-empty
+addresses as well. For example, an unanchored `@` can still exempt every email address.
 
 #### Events
 
@@ -148,8 +146,8 @@ v2 checks commit messages only, for the trailer above. To move a caller from v1 
 3. Decide on `edited` in the `pull_request` types. v2 reads no title or body, so a title or body
    edit only repeats the same result, but `edited` also covers a base-branch change (see above).
    Without a merge queue, keep it to re-check a retargeted pull request.
-4. Before the upgraded check is required, give every commit of each open pull request the trailer,
-   or that pull request fails.
+4. Add the trailer to every non-exempt commit in an open pull request before making the upgraded
+   check required.
 
 `pr-issue-labels`
 
