@@ -15,9 +15,10 @@ changing the repository.
 - **Untrusted data never reaches the shell by interpolation.** Event fields and inputs pass through
   `env:`; no `run:` block contains `${{`. Third-party actions are pinned to a 40-hex commit SHA with
   the version in a trailing comment.
-- **Fail closed.** An unresolvable commit range, an empty or malformed policy, an invalid regular
-  expression, an unsupported event, an API list cut at its page size (`pageInfo.hasNextPage`), or
-  any API error fails the run. A change that turns one of these into a pass is a defect.
+- **Fail closed.** An unresolvable commit range, an omitted, empty, or malformed policy input, an
+  invalid regular expression, an unsupported event (`pr-attribution`), an API list cut at its page
+  size (`pageInfo.hasNextPage`), or any API error fails the run. A change that turns one of these
+  into a pass is a defect.
 - **Tests move with the shell.** An action change updates its behaviour suite in the same pull
   request; the wiring suite pins the step shape, the `env` maps, and the pins. `bash test/run.sh`
   must pass before a pull request is opened.
@@ -44,8 +45,8 @@ changing the repository.
 
 ## Working here
 
-- Run the suites with `bash test/run.sh`. Preconditions: `python3` with PyYAML 6.0.3, `jq`, `git`;
-  `PYTHON=` selects the interpreter. `actionlint` is optional locally and mandatory in CI.
+- Run the suites with `bash test/run.sh`. Preconditions: `python3` with PyYAML 6.0.3, `jq`, `git`,
+  `awk`, `grep`; `PYTHON=` selects the interpreter. `actionlint` is optional locally and mandatory in CI.
 - Release procedure: follow [README.md#release](README.md#release). Fetch `main`, verify the merged
   pull request's landing commit, and tag that exact commit as an annotated `vX.Y.Z`. GitHub rebase
   merges create no merge commit. Never move or delete a tag. Consumers pin the commit the tag points
