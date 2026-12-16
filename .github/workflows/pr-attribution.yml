@@ -1,28 +1,24 @@
 name: pr-attribution
 
-# Fail a pull request whose title, body, or own commit messages carry an
-# AI-authorship trailer, so the history reads as human-authored (workspace
-# git-conventions.md, "Pull requests and issues"). PR bodies are written through
-# the API, and the GitHub web UI stamps a co-author trailer of its own when a
-# reviewer clicks "Commit suggestion" on a Copilot review - the two surfaces a
-# local commit hook never sees.
+# Require every non-exempt commit in a pull request (base..head) or merge-queue
+# candidate (origin/<base>..head) to carry exactly one standardized Agent
+# trailer (`Agent: <id>`) in its final non-empty paragraph (workspace
+# git-conventions.md, "Commit messages"). Direct non-agent commits use
+# `Agent: none`; only explicit non-AI bot author emails (dependabot[bot] and
+# github-actions[bot]) are exempt.
 #
-# EXACT-STRING match, not a keyword scan: bare claude / agent / anthropic.com /
-# copilot are intentionally allowed (this estate is built on AGENTS.md /
-# CLAUDE.md, legitimately links api.anthropic.com, and legitimately discusses
-# the Copilot market). Only the six patterns below fail, and an ordinary user's
-# NNNN+user@users.noreply.github.com co-author trailer stays clean.
-#
-# Managed caller: the scan runs from the composite action pinned below; the six
-# patterns are the policy and live here, mirrored by the unit-tested matcher in
-# stratech-ops (engineering/scripts/check-pr-attribution.sh). Only the commit
-# SHA and version comment on the `uses:` line may differ between repositories
+# Managed caller: the validation runs from the composite action pinned below;
+# the trailer key, allowed values, and author-email exemptions are the policy
+# and live here, mirrored by the unit-tested local checker in stratech-ops
+# (engineering/scripts/check-pr-attribution.sh). Only the commit SHA and
+# version comment on the `uses:` line may differ between repositories
 # (Dependabot bumps them). Reference and maintenance procedure:
 # https://github.com/stratechio/stratech-ops/blob/main/engineering/github/INDEX.md
 #
-# merge_group scans a merge-queue candidate (from v1.1.0), reading the queued
-# pull request through the API, hence pull-requests: read. The trigger is inert
-# in a repository without a queue. Queue rollout:
+# `edited` stays in pull_request.types because GitHub sends base-branch
+# retargeting as `edited`, which changes the commit range to validate.
+# `merge_group` scans a merge-queue candidate with contents: read only and is
+# inert in a repository without a queue. Queue rollout:
 # https://github.com/stratechio/stratech-ops/blob/main/decisions/0099-native-merge-queue.md
 
 on:
@@ -41,23 +37,19 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      pull-requests: read
 
     steps:
-      - name: Check PR title, body and commits for AI-attribution trailers
-        uses: stratechio/github-actions/pr-attribution@822f77f9d687d02d7196ad44ee67f75580842513 # v1.1.0
+      - name: Check commits for required Agent trailer
+        uses: stratechio/github-actions/pr-attribution@b9801ce90b0a4d78bc56c1ba4c162d6f9cd40858 # v2.0.1
         with:
-          # Label/pattern pairs verbatim from check-pr-attribution.sh; the
-          # backslashes are doubled because this block is JSON.
-          patterns: |
+          # Policy values verbatim from check-pr-attribution.sh; backslashes in
+          # exempt-author-email-patterns are doubled because the block is JSON.
+          trailer-key: Agent
+          allowed-values: '["claude", "codex", "gemini", "opencode", "copilot", "none"]'
+          exempt-author-email-patterns: |
             [
-              {"label": "AI co-author trailer (Co-Authored-By: ...@anthropic.com)", "pattern": "co-authored-by:.*@anthropic\\.com"},
-              {"label": "Claude Code generation footer (Generated with ... Claude Code)", "pattern": "generated with .*claude code"},
-              {"label": "Anthropic noreply address (noreply@anthropic.com)", "pattern": "noreply@anthropic\\.com"},
-              {"label": "Copilot co-author trailer (Co-Authored-By: ... Copilot ...)", "pattern": "co-authored-by:.*copilot"},
-              {"label": "Copilot noreply address (...+Copilot@users.noreply.github.com)", "pattern": "copilot@users\\.noreply\\.github\\.com"},
-              {"label": "Copilot checkpoint commit subject (copilot checkpoint: ...)", "pattern": "^copilot checkpoint:"}
+              "^[0-9]+\\+(dependabot|github-actions)\\[bot\\]@users\\.noreply\\.github\\.com$"
             ]
           remediation-hint: |
-            Remove the trailer/footer so the PR reads as human-authored.
-            See workspace git-conventions.md (Pull requests and issues).
+            Add exactly one "Agent: <claude|codex|gemini|opencode|copilot|none>" trailer in the final paragraph of each commit.
+            See workspace git-conventions.md (Commit messages).
