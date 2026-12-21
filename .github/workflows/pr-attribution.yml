@@ -45,7 +45,7 @@ jobs:
 
     steps:
       - name: Check PR title, body and commits for AI-attribution trailers
-        uses: stratechio/github-actions/pr-attribution@822f77f9d687d02d7196ad44ee67f75580842513 # v1.1.0
+        uses: stratechio/github-actions/pr-attribution@b9801ce90b0a4d78bc56c1ba4c162d6f9cd40858 # v2.0.1
         with:
           # Label/pattern pairs verbatim from check-pr-attribution.sh; the
           # backslashes are doubled because this block is JSON.
