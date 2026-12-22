@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Prove the static wiring of both composite actions: the composite runner,
-# required inputs without defaults, a SHA-pinned credential-free checkout where
-# one is needed, bash steps that receive event fields and inputs only through
-# `env:`, and no expression interpolation inside a run block. The YAML is read
-# with BaseLoader (every scalar stays a string, as the runner sees it) and the
-# raw text is read alongside for what the parser drops: the version comment on
-# the pin and any `secrets.` reference anywhere in the file.
+# optional inputs with Stratech's non-secret defaults, a SHA-pinned
+# credential-free checkout where one is needed, bash steps that receive event
+# fields and inputs only through `env:`, no expression interpolation inside a
+# run block, and no secret references. The YAML is read with
+# BaseLoader (every scalar stays a string, as the runner sees it) and the raw
+# text is read alongside for what the parser drops: the version comment on the
+# pin and any `secrets.` reference anywhere in the file.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -36,6 +37,17 @@ CHECKOUT_PIN = re.compile(r'^actions/checkout@[0-9a-f]{40}$')
 # The raw line keeps the human-readable tag the SHA pins, for review and for
 # the dependency bot that bumps it.
 PINNED_LINE = re.compile(r'^\s*uses: actions/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+$')
+EXPECTED_ATTRIBUTION_DEFAULTS = {
+    'trailer-key': 'Agent',
+    'allowed-values': '["claude", "codex", "gemini", "opencode", "copilot", "none"]',
+    'exempt-author-email-patterns': (
+        r'["^[0-9]+\\+(dependabot|github-actions)\\[bot\\]@users\\.noreply\\.github\\.com$"]'
+    ),
+    'remediation-hint': (
+        'Add exactly one trailer using the configured key and an allowed value '
+        'in the final paragraph of each commit.'
+    ),
+}
 
 
 def load(name):
@@ -49,19 +61,14 @@ class AttributionWiringTest(unittest.TestCase):
         cls.action, cls.raw = load('pr-attribution')
         cls.steps = cls.action['runs']['steps']
 
-    def test_composite_with_required_policy_inputs_and_optional_hint(self):
+    def test_composite_with_optional_policy_inputs_and_defaults(self):
         self.assertEqual(self.action['name'], 'pr-attribution')
         self.assertEqual(self.action['runs']['using'], 'composite')
-        self.assertEqual(
-            set(self.action['inputs']),
-            {'trailer-key', 'allowed-values', 'exempt-author-email-patterns', 'remediation-hint'},
-        )
-        for name in ('trailer-key', 'allowed-values', 'exempt-author-email-patterns'):
+        self.assertEqual(set(self.action['inputs']), set(EXPECTED_ATTRIBUTION_DEFAULTS))
+        for name, expected_default in EXPECTED_ATTRIBUTION_DEFAULTS.items():
             spec = self.action['inputs'][name]
-            self.assertEqual(spec['required'], 'true', f'{name} must be required')
-            self.assertNotIn('default', spec, f'{name} policy comes only from the caller')
-        self.assertEqual(self.action['inputs']['remediation-hint']['required'], 'false')
-        self.assertEqual(self.action['inputs']['remediation-hint']['default'], '')
+            self.assertEqual(spec['required'], 'false', f'{name} must be optional')
+            self.assertEqual(spec.get('default'), expected_default, f'{name} default mismatch')
 
     def test_checkout_is_pinned_full_history_and_credential_free(self):
         self.assertEqual(len(self.steps), 2)
@@ -106,13 +113,13 @@ class IssueLabelsWiringTest(unittest.TestCase):
         cls.action, cls.raw = load('pr-issue-labels')
         cls.steps = cls.action['runs']['steps']
 
-    def test_composite_with_required_prefixes(self):
+    def test_composite_with_optional_default_prefixes(self):
         self.assertEqual(self.action['name'], 'pr-issue-labels')
         self.assertEqual(self.action['runs']['using'], 'composite')
         self.assertEqual(list(self.action['inputs']), ['exclude-label-prefixes'])
         prefixes = self.action['inputs']['exclude-label-prefixes']
-        self.assertEqual(prefixes['required'], 'true')
-        self.assertNotIn('default', prefixes, 'the policy comes only from the caller')
+        self.assertEqual(prefixes['required'], 'false')
+        self.assertEqual(prefixes.get('default'), 'stage:')
 
     def test_single_api_step_without_checkout(self):
         self.assertEqual(len(self.steps), 1)

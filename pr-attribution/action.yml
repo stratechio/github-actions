@@ -1,19 +1,20 @@
 name: pr-attribution
 description: >-
   Require every non-exempt commit in a pull request (base..head) or merge-queue
-  candidate (origin/<base>..head) to carry exactly one caller-specified Git
-  trailer with an allowed value in its final non-empty paragraph. Policy-free:
-  the trailer key, the allowed values, and the author-email exemptions are
-  caller inputs.
+  candidate (origin/<base>..head) to carry exactly one Git trailer with an
+  allowed value in its final non-empty paragraph. Ships Stratech's non-secret
+  defaults. Every input remains overridable. Empty or malformed policy
+  overrides fail closed.
 author: Stratech GmbH
 
 inputs:
   trailer-key:
     description: >-
       Git trailer key required in the final non-empty paragraph of each
-      non-exempt commit message, for example "Tool". Must match
-      ^[A-Za-z][A-Za-z0-9-]*$. Required, no default.
-    required: true
+      non-exempt commit message. Must match ^[A-Za-z][A-Za-z0-9-]*$.
+      Defaults to "Agent"; an explicit empty or invalid override fails the run.
+    required: false
+    default: 'Agent'
   allowed-values:
     description: >-
       One non-empty JSON array of allowed trailer values: non-empty strings
@@ -21,8 +22,10 @@ inputs:
       passes when its final non-empty paragraph holds exactly one line that
       starts with "<trailer-key>:" (compared case-insensitively) and that line
       equals "<trailer-key>: <value>" byte for byte for one allowed value.
-      Required, no default.
-    required: true
+      Defaults to Stratech's allowed agent identifiers; an explicit empty or
+      malformed override fails the run.
+    required: false
+    default: '["claude", "codex", "gemini", "opencode", "copilot", "none"]'
   exempt-author-email-patterns:
     description: >-
       JSON array of POSIX extended regular expressions matched against each
@@ -30,14 +33,19 @@ inputs:
       commit is exempt from the trailer requirement. Pass [] for no
       exemptions. Every expression is validated up front, even on an empty
       range. A grep diagnostic or a match on the empty string fails the run.
-      Required, no default.
-    required: true
+      Defaults to standard GitHub dependabot[bot] and github-actions[bot]
+      noreply addresses; an explicit empty or malformed override fails the run.
+    required: false
+    default: '["^[0-9]+\\+(dependabot|github-actions)\\[bot\\]@users\\.noreply\\.github\\.com$"]'
   remediation-hint:
     description: >-
       Text appended to the failure message, for example a pointer to the
-      caller's conventions document. Empty means no hint.
+      caller's conventions document. The default refers to the configured
+      policy. Pass an empty string to suppress the hint.
     required: false
-    default: ''
+    default: >-
+      Add exactly one trailer using the configured key and an allowed value
+      in the final paragraph of each commit.
 
 runs:
   using: composite
@@ -80,9 +88,10 @@ runs:
             || { echo "FAIL: pr-attribution: '$tool' is required on the runner." >&2; exit 1; }
         done
 
-        # Policy comes only from the caller. The runner does not enforce a
-        # composite action's required inputs, so the shell validates every
-        # input and fails closed on empty, malformed, or invalid values.
+        # Validate every policy input in the shell and fail closed on unset,
+        # empty, malformed, or invalid values: omitted inputs receive the
+        # action's defaults from GitHub Actions, while an explicit empty or
+        # malformed override must never pass silently.
         if [[ ! "${TRAILER_KEY:-}" =~ ^[A-Za-z][A-Za-z0-9-]*$ ]]; then
           echo "FAIL: pr-attribution: 'trailer-key' must match ^[A-Za-z][A-Za-z0-9-]*$." >&2
           exit 1
@@ -105,8 +114,8 @@ runs:
         fi
         export ALLOWED_NL
 
-        # Required like every policy input: an omitted list is refused, not
-        # read as "no exemptions"; [] says that explicitly.
+        # Validate like every policy input: an explicit empty or unset list is
+        # refused rather than read as "no exemptions"; [] says that explicitly.
         if ! exempt_nl="$(printf '%s' "${EXEMPT_AUTHOR_EMAIL_PATTERNS:-}" | jq -sr '
               if length == 1 and (.[0] | type) == "array"
                  and all(.[0][]; type == "string" and length > 0
@@ -297,9 +306,9 @@ runs:
           echo ""
           echo "FAIL: one or more commits do not carry a valid '$TRAILER_KEY:' trailer."
           if [ -n "${REMEDIATION_HINT:-}" ]; then
-            # The hint is the caller's own text, printed as written apart from
-            # the indent. ASCII control characters other than newline are
-            # printed as "?", so a bare carriage return cannot split a line
+            # Print the hint as written apart from the indent. ASCII control
+            # characters other than newline are printed as "?", so a bare
+            # carriage return cannot split a line
             # where the caller wrote none. The indent alone does not stop a
             # line from being read as a workflow command: the runner trims
             # leading whitespace before it looks for "::".

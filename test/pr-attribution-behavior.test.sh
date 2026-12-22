@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Exercise the actual `run:` block of pr-attribution/action.yml on synthetic,
-# policy-neutral inputs against commits in real temporary git repositories,
-# covering pull_request, merge_group, bot-author exemptions, CRLF/paragraph
-# edge cases, and every fail-closed policy/revision path.
+# Exercise the actual `run:` block of pr-attribution/action.yml on both its
+# shipped default inputs and synthetic caller-override inputs against commits
+# in real temporary git repositories, covering pull_request, merge_group,
+# bot-author exemptions, CRLF/paragraph edge cases, and every fail-closed
+# policy/revision path.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -44,14 +45,22 @@ reference = root / 'pr-attribution/action.yml'
 # which is how the runner hands `with:` and `env:` values to a step.
 action = yaml.load(reference.read_text(), Loader=yaml.BaseLoader)
 
-# Policy-neutral fixtures: the action ships no policy values, so the suite
-# supplies synthetic ones.
+# Shipped non-secret defaults read straight from pr-attribution/action.yml,
+# simulating an omitted `with:` block at the GitHub Actions runner boundary.
+DEFAULT_KEY = action['inputs']['trailer-key']['default']
+DEFAULT_ALLOWED = action['inputs']['allowed-values']['default']
+DEFAULT_EXEMPT = action['inputs']['exempt-author-email-patterns']['default']
+DEFAULT_HINT = action['inputs']['remediation-hint']['default']
+
+# Synthetic override fixtures prove callers can replace every defaulted input.
 KEY = 'Tool'
 ALLOWED = json.dumps(['alpha', 'beta', 'none'])
 EXEMPT = json.dumps([r'^[0-9]+\+example\[bot\]@users\.noreply\.github\.com$'])
 SELF_TEST_LINE = 'pr-attribution: self-test OK (an unresolvable range fails closed)'
 FAIL_LINE = f"FAIL: one or more commits do not carry a valid '{KEY}:' trailer."
 BOT_EMAIL = '12345+example[bot]@users.noreply.github.com'
+DEPENDABOT_EMAIL = '49699333+dependabot[bot]@users.noreply.github.com'
+GHA_BOT_EMAIL = '41898282+github-actions[bot]@users.noreply.github.com'
 OTHER_BOT_EMAIL = '99999+other[bot]@users.noreply.github.com'
 # Each policy input's own refusal, as the shell prints it on stderr.
 KEY_REFUSAL = "FAIL: pr-attribution: 'trailer-key' must match"
@@ -106,16 +115,20 @@ class AttributionBehaviorTest(unittest.TestCase):
 
     def invoke(self, base=None, head=None, event='pull_request', key=KEY, allowed=ALLOWED,
                exempt=EXEMPT, hint='', raw=False):
-        # exempt=None leaves the variable unset, as an omitted input would be.
+        # None leaves the corresponding variable unset for direct-shell fail-closed checks.
         # raw=True returns bytes: text mode would fold a bare '\r' into '\n'.
         env = dict(os.environ, EVENT_NAME=event,
                    BASE_SHA=self.base if base is None else base,
                    HEAD_SHA=self.clean_head if head is None else head,
                    MG_HEAD_SHA='', MG_HEAD_REF='', MG_BASE_REF='',
-                   TRAILER_KEY=key, ALLOWED_VALUES=allowed,
-                   EXEMPT_AUTHOR_EMAIL_PATTERNS=exempt, REMEDIATION_HINT=hint)
-        if exempt is None:
-            del env['EXEMPT_AUTHOR_EMAIL_PATTERNS']
+                   REMEDIATION_HINT=hint)
+        for env_name, val in (('TRAILER_KEY', key),
+                              ('ALLOWED_VALUES', allowed),
+                              ('EXEMPT_AUTHOR_EMAIL_PATTERNS', exempt)):
+            if val is None:
+                env.pop(env_name, None)
+            else:
+                env[env_name] = val
         args = ['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', self.shell]
         if raw:
             return subprocess.run(args, cwd=self.root, env=env, input=b'', capture_output=True)
@@ -364,12 +377,70 @@ class AttributionBehaviorTest(unittest.TestCase):
         self.assertEqual(result.stdout, '')
         return result
 
+    def test_shipped_defaults_enforce_agent_trailer_and_bot_exemptions(self):
+        defaults = dict(key=DEFAULT_KEY, allowed=DEFAULT_ALLOWED,
+                        exempt=DEFAULT_EXEMPT, hint=DEFAULT_HINT)
+        base, head = self.commit_range(
+            ('build(deps): dependabot bump\n', DEPENDABOT_EMAIL),
+            ('chore: actions bot commit\n', GHA_BOT_EMAIL),
+            'feat: claude\n\nAgent: claude\n',
+            'feat: codex\n\nAgent: codex\n',
+            'feat: gemini\n\nAgent: gemini\n',
+            'feat: opencode\n\nAgent: opencode\n',
+            'feat: copilot\n\nAgent: copilot\n',
+            'docs: manual\n\nAgent: none\n',
+        )
+        result = self.assert_pass(6, exempted=2, base=base, head=head, **defaults)
+        self.assertNotIn(DEFAULT_HINT, result.stdout + result.stderr)
+
+        # Unlisted bot email is NOT exempted and prints the generic default hint.
+        base, head = self.commit_range(('feat: unlisted bot\n', OTHER_BOT_EMAIL))
+        result = self.invoke(base=base, head=head, **defaults)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('has no trailer paragraph', result.stdout)
+        self.assertIn(f"FAIL: one or more commits do not carry a valid '{DEFAULT_KEY}:' trailer.",
+                      result.stdout)
+        self.assertIn(f'      {DEFAULT_HINT}\n', result.stdout)
+
+        # Explicit empty remediation-hint suppresses the default hint.
+        result = self.invoke(base=base, head=head, key=DEFAULT_KEY, allowed=DEFAULT_ALLOWED,
+                             exempt=DEFAULT_EXEMPT, hint='')
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn(DEFAULT_HINT, result.stdout)
+        self.assertTrue(
+            result.stdout.endswith(
+                f"FAIL: one or more commits do not carry a valid '{DEFAULT_KEY}:' trailer.\n"
+            ),
+            result.stdout,
+        )
+
+        # A non-Agent trailer fails under the shipped defaults.
+        base, head = self.commit_range('feat: wrong key\n\nTool: alpha\n')
+        result = self.invoke(base=base, head=head, **defaults)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("is missing required 'Agent: <value>' trailer", result.stdout)
+
+    def test_custom_policy_uses_generic_default_hint(self):
+        base, head = self.commit_range('feat: missing custom trailer\n')
+        result = self.assert_fail('has no trailer paragraph', base=base, head=head,
+                                  allowed='["alpha"]', hint=DEFAULT_HINT)
+        self.assertEqual(result.stderr, '')
+        self.assertEqual(result.stdout.splitlines(), [
+            SELF_TEST_LINE,
+            f"ERROR: commit {head[:12]} has no trailer paragraph; "
+            f"missing required '{KEY}: <value>' trailer.",
+            '',
+            FAIL_LINE,
+            '      Add exactly one trailer using the configured key and an allowed value '
+            'in the final paragraph of each commit.',
+        ])
+
     def test_invalid_policy_inputs_fail_closed(self):
-        for bad_key in ('', '1Tool', '-Tool', 'Tool Key', 'Tool:x', 'Tool.*', 'Tool\nNext'):
+        for bad_key in (None, '', '1Tool', '-Tool', 'Tool Key', 'Tool:x', 'Tool.*', 'Tool\nNext'):
             with self.subTest(bad_key=bad_key):
                 self.assert_policy_refused(KEY_REFUSAL, key=bad_key)
 
-        for bad_allowed in ('', 'not json', 'null', '[]', '{}', json.dumps(['']),
+        for bad_allowed in (None, '', 'not json', 'null', '[]', '{}', json.dumps(['']),
                             json.dumps([' alpha']), json.dumps(['alpha ']),
                             json.dumps(['two\nlines']), json.dumps(['cr\rline']),
                             json.dumps([1]), json.dumps('alpha'),
