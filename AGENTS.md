@@ -1,6 +1,6 @@
 # github-actions
 
-Public repository of composite GitHub Actions (`pr-attribution`, `pr-issue-labels`) carrying
+Public repository of composite GitHub Actions carrying
 Stratech's non-secret policy defaults, called by SHA-pinned callers in several independently owned
 repositories. Apache-2.0. The [README](README.md) is the consumer-facing contract; this file is the
 standing brief for agents changing the repository.
@@ -41,10 +41,12 @@ standing brief for agents changing the repository.
 
 | Path | Holds |
 |---|---|
-| `pr-attribution/action.yml`, `pr-issue-labels/action.yml` | The composite actions; one `run:` step each |
+| `pr-attribution/action.yml`, `pr-issue-labels/action.yml` | Pull-request checks and label inheritance |
+| `docker-build-push/action.yml` | Docker build verification and GHCR publishing |
 | `test/*.test.sh`, `test/run.sh` | Bash wrappers around Python `unittest` suites (PyYAML `BaseLoader`, stub `gh`, real `jq` and `git`) |
 | `.github/workflows/ci.yml` | Required checks `test` and `actionlint` |
 | `.github/workflows/self-check.yml` | Runs the pull request's own `pr-attribution` bytes through a local `uses:` |
+| `.github/workflows/docker-build-push-smoke.yml` | Exercises the local Docker action in build-only mode |
 | `.github/workflows/pr-attribution.yml`, `pr-issue-labels.yml` | This repository's own consumer-form callers, pinned like every other consumer's |
 | `.github/dependabot.yml` | Weekly `github-actions` updates for the workflows and each action directory |
 
