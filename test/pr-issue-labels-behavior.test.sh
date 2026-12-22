@@ -37,6 +37,7 @@ reference = root / 'pr-issue-labels/action.yml'
 # BaseLoader keeps every scalar a string (no YAML 1.1 booleans or integers),
 # which is how the runner hands `env:` values to a step.
 action = yaml.load(reference.read_text(), Loader=yaml.BaseLoader)
+DEFAULT_EXCLUDE_PREFIXES = action['inputs']['exclude-label-prefixes']['default']
 
 OWNER = 'example-org'
 NAME = 'example-repo'
@@ -127,7 +128,12 @@ class IssueLabelsBehaviorTest(unittest.TestCase):
     def invoke(self, fixture, **overrides):
         graphql_file = self.root / 'graphql.json'
         graphql_file.write_text(json.dumps(fixture))
-        env = dict(self.env, STUB_GRAPHQL=str(graphql_file), **overrides)
+        env = dict(self.env, STUB_GRAPHQL=str(graphql_file))
+        for k, v in overrides.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
         return subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail',
                                '-c', self.shell], cwd=self.root, env=env, input='',
                               text=True, capture_output=True)
@@ -293,8 +299,19 @@ class IssueLabelsBehaviorTest(unittest.TestCase):
         self.assert_added(fixture, ['priority:medium', 'type:bug'],
                           EXCLUDE_LABEL_PREFIXES=' phase: , wip-')
 
+    def test_shipped_default_excludes_stage_prefix_and_copies_others(self):
+        fixture = graphql(issues=[(REPO, ['kind:maintenance', 'sev:none', 'stage:active',
+                                          'stage:review', 'agent:codex'])])
+        self.assert_added(fixture, ['agent:codex', 'kind:maintenance', 'sev:none'],
+                          EXCLUDE_LABEL_PREFIXES=DEFAULT_EXCLUDE_PREFIXES)
+
+    def test_explicit_override_replaces_default_prefix(self):
+        fixture = graphql(issues=[(REPO, ['stage:active', 'phase:review', 'type:bug'])])
+        self.assert_added(fixture, ['stage:active', 'type:bug'],
+                          EXCLUDE_LABEL_PREFIXES='phase:')
+
     def test_empty_prefix_list_fails_before_any_call(self):
-        for prefixes in ('', ' , '):
+        for prefixes in (None, '', ' , '):
             with self.subTest(prefixes=prefixes):
                 result = self.invoke(graphql(issues=[(REPO, ['type:bug'])]),
                                      EXCLUDE_LABEL_PREFIXES=prefixes)

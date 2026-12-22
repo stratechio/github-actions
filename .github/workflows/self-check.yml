@@ -23,7 +23,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./pr-attribution
+      - name: Self-check pr-attribution with defaults
+        uses: ./pr-attribution
+      - name: Self-check pr-attribution with explicit overrides
+        uses: ./pr-attribution
         with:
           trailer-key: Agent
           allowed-values: '["claude", "codex", "gemini", "opencode", "copilot", "none"]'
@@ -31,4 +34,4 @@ jobs:
             [
               "^[0-9]+\\+(dependabot|github-actions)\\[bot\\]@users\\.noreply\\.github\\.com$"
             ]
-          remediation-hint: 'Add an "Agent: <claude|codex|gemini|opencode|copilot|none>" trailer in the final paragraph of each commit.'
+          remediation-hint: ''

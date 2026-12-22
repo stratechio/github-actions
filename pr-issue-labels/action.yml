@@ -1,17 +1,19 @@
 name: pr-issue-labels
 description: >-
   Copy the labels of the same-repository issues a pull request closes onto the
-  pull request, additively (never removing), skipping caller-supplied label-name
-  prefixes. A snapshot at the triggering event, not a subscription to later links.
+  pull request, additively (never removing), skipping configured label-name
+  prefixes (default: "stage:"). A snapshot at the triggering event, not a
+  subscription to later links.
 author: Stratech GmbH
 
 inputs:
   exclude-label-prefixes:
     description: >-
       Comma-separated label-name prefixes that are never copied, for example
-      "release:, wip-". Whitespace around entries is ignored. Required, no
-      default: an empty list fails the run.
-    required: true
+      "stage:, wip-". Whitespace around entries is ignored. Defaults to
+      "stage:"; an explicit empty or whitespace-only override fails the run.
+    required: false
+    default: 'stage:'
 
 runs:
   using: composite
@@ -45,9 +47,10 @@ runs:
         esac
         repo="$REPO_OWNER/$REPO_NAME"
 
-        # Prefixes come only from the caller. The runner does not enforce a
-        # composite action's required inputs, so an empty list fails here
-        # rather than copying every label unfiltered.
+        # Validate prefixes in the shell: omitted inputs receive the action's
+        # default from GitHub Actions, while an explicit empty, unset, or
+        # whitespace-only list fails here rather than copying every label
+        # unfiltered.
         prefixes="$(printf '%s' "${EXCLUDE_LABEL_PREFIXES:-}" \
           | jq -Rsc 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))')"
         if ! printf '%s' "$prefixes" | jq -e 'length > 0' >/dev/null; then

@@ -1,26 +1,29 @@
 # github-actions
 
-Policy-free composite GitHub Actions for pull-request hygiene, called by SHA-pinned callers in the
-consuming repositories. Two actions ship today:
+Composite GitHub Actions for pull-request hygiene, called by SHA-pinned callers in the consuming
+repositories. Two actions ship today:
 
 | Action | Does | Caller job permissions |
 |---|---|---|
-| [`pr-attribution`](pr-attribution/action.yml) | Requires every non-exempt commit in a pull request (`base..head`) or merge-queue candidate (`origin/<base>..head`) to carry exactly one caller-specified Git trailer with an allowed value in its final non-empty paragraph | `contents: read` |
-| [`pr-issue-labels`](pr-issue-labels/action.yml) | Copies the labels of the same-repository issues a pull request closes onto the pull request, additively, skipping caller-supplied label-name prefixes | `issues: read`, `pull-requests: write` |
+| [`pr-attribution`](pr-attribution/action.yml) | Requires every non-exempt commit in a pull request (`base..head`) or merge-queue candidate (`origin/<base>..head`) to carry exactly one configured Git trailer with an allowed value in its final non-empty paragraph | `contents: read` |
+| [`pr-issue-labels`](pr-issue-labels/action.yml) | Copies the labels of the same-repository issues a pull request closes onto the pull request, additively, skipping configured label-name prefixes | `issues: read`, `pull-requests: write` |
 
-Every policy value is a required input with no default. The actions carry no organisation-specific
-rule; the caller says what, the action knows how.
+Both actions ship Stratech's non-secret policy defaults so callers can omit duplicated `with:`
+blocks. All inputs are overridable. Explicitly empty or malformed policy overrides fail closed.
+Pass `remediation-hint: ''` to suppress the attribution failure hint. The reusable actions, tests,
+and consumer documentation must contain only public policy values and references.
 
 ## Usage
 
-Pin by commit SHA, with the release tag in a trailing comment so Dependabot can bump both:
+Pin by commit SHA, with the release tag in a trailing comment so Dependabot can bump both. Callers
+using the default policy omit `with:`:
 
 ```yaml
 name: pr-attribution
 on:
   pull_request:
     branches: [main]
-    types: [opened, reopened, synchronize]
+    types: [opened, edited, reopened, synchronize]
   merge_group:
     types: [checks_requested]
 concurrency:
@@ -32,15 +35,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: stratechio/github-actions/pr-attribution@<40-hex commit sha> # v2.0.0
-        with:
-          trailer-key: Tool
-          allowed-values: '["alpha", "beta", "none"]'
-          exempt-author-email-patterns: |
-            [
-              "^[0-9]+\\+example\\[bot\\]@users\\.noreply\\.github\\.com$"
-            ]
-          remediation-hint: 'Add a "Tool: <alpha|beta|none>" trailer in the final paragraph of each commit; see CONTRIBUTING.md.'
+      - uses: stratechio/github-actions/pr-attribution@<40-hex commit sha> # v2.1.0
 ```
 
 ```yaml
@@ -58,7 +53,26 @@ jobs:
       issues: read
       pull-requests: write
     steps:
-      - uses: stratechio/github-actions/pr-issue-labels@<40-hex commit sha> # v1.0.0
+      - uses: stratechio/github-actions/pr-issue-labels@<40-hex commit sha> # v2.1.0
+```
+
+Any caller may override any input under `with:`; an override replaces the default rather than merging
+with it:
+
+```yaml
+      - uses: stratechio/github-actions/pr-attribution@<40-hex commit sha> # v2.1.0
+        with:
+          trailer-key: Tool
+          allowed-values: '["alpha", "beta", "none"]'
+          exempt-author-email-patterns: |
+            [
+              "^[0-9]+\\+example\\[bot\\]@users\\.noreply\\.github\\.com$"
+            ]
+          remediation-hint: 'Add a "Tool: <alpha|beta|none>" trailer in the final paragraph of each commit; see CONTRIBUTING.md.'
+```
+
+```yaml
+      - uses: stratechio/github-actions/pr-issue-labels@<40-hex commit sha> # v2.1.0
         with:
           exclude-label-prefixes: "release:, wip-"
 ```
@@ -77,12 +91,12 @@ next `edited` run.
 
 `pr-attribution`
 
-| Input | Required | Meaning |
-|---|---|---|
-| `trailer-key` | yes | The trailer key, matching `^[A-Za-z][A-Za-z0-9-]*$`. |
-| `allowed-values` | yes | One non-empty JSON array of the values the trailer may carry. Each value is a non-empty string without control characters and without leading or trailing whitespace. |
-| `exempt-author-email-patterns` | yes | One JSON array of POSIX extended regular expressions matched against each commit's author email (`%ae`); a matching commit skips the trailer check. Pass `[]` for no exemptions. Entries are non-empty strings without control characters. Every expression is compiled up front, even on an empty commit range, and any grep diagnostic fails validation. |
-| `remediation-hint` | no | Text printed under the failure message as written, each line indented; any ASCII control character other than a newline is printed as `?`. Empty means no hint. |
+| Input | Required | Default | Meaning |
+|---|---|---|---|
+| `trailer-key` | no | `Agent` | The trailer key, matching `^[A-Za-z][A-Za-z0-9-]*$`. |
+| `allowed-values` | no | `["claude", "codex", "gemini", "opencode", "copilot", "none"]` | One non-empty JSON array of the values the trailer may carry. Each value is a non-empty string without control characters and without leading or trailing whitespace. |
+| `exempt-author-email-patterns` | no | `["^[0-9]+\\+(dependabot\|github-actions)\\[bot\\]@users\\.noreply\\.github\\.com$"]` | One JSON array of POSIX extended regular expressions matched against each commit's author email (`%ae`); a matching commit skips the trailer check. Pass `[]` for no exemptions. Entries are non-empty strings without control characters. Every expression is compiled up front, even on an empty commit range, and any grep diagnostic fails validation. |
+| `remediation-hint` | no | `Add exactly one trailer using the configured key and an allowed value in the final paragraph of each commit.` | Text printed under the failure message as written, each line indented. Any ASCII control character other than a newline is printed as `?`. Pass `''` to suppress the hint. |
 
 #### The trailer rule
 
@@ -151,16 +165,18 @@ v2 checks commit messages only, for the trailer above. To move a caller from v1 
 
 `pr-issue-labels`
 
-| Input | Required | Meaning |
-|---|---|---|
-| `exclude-label-prefixes` | yes | Comma-separated label-name prefixes never copied; whitespace around entries is ignored. |
+| Input | Required | Default | Meaning |
+|---|---|---|---|
+| `exclude-label-prefixes` | no | `stage:` | Comma-separated label-name prefixes never copied; whitespace around entries is ignored. |
 
-Both actions fail closed: an omitted, empty, or malformed policy input (a JSON input holding more
-than one document included), an unresolvable commit range, an invalid regular expression, a label or
-closing-issue list longer than one API page (100 entries), or any API error fails the run instead of
-passing it unscanned or half-labelled; `pr-attribution` also fails on an unsupported event. `[]` is
-a valid exemption list, not an empty input. The runner does not enforce a composite action's
-`required:` inputs, so the shell validates them itself.
+Both actions fail closed: when a caller omits an input, GitHub Actions supplies the documented
+default above; when a caller passes an explicitly empty or malformed policy input (a JSON input
+holding more than one document included), or when the shell is invoked directly with an unset policy
+variable, the shell validates it and fails the run instead of passing it unscanned or half-labelled.
+An unresolvable commit range, an invalid regular expression, a label or closing-issue list longer
+than one API page (100 entries), or any API error also fails the run; `pr-attribution` also fails on
+an unsupported event. `[]` is a valid exemption list, not an empty input. Pass `remediation-hint: ''`
+to disable the failure hint.
 
 ## Versioning
 
@@ -168,11 +184,13 @@ a valid exemption list, not an empty input. The runner does not enforce a compos
   ecosystem rewrites both when a newer tag exists.
 - Releases are annotated `vX.Y.Z` tags on `main`. A tag is never moved or deleted; there is no
   floating major tag.
-- Compatibility surfaces (a break is a major version): the action directory names; the input names,
-  their required/default status, and their semantics; the caller permissions each action needs; the
-  trigger types a caller must list; the exit semantics (0 pass, 1 fail). A new optional input with a
-  behaviour-preserving default is a minor version; internal fixes, dependency bumps, and message
-  wording are patches.
+- Compatibility surfaces (a break is a major version): the action directory names; removing or
+  renaming inputs, making optional inputs required, or changing input validation semantics; the
+  caller permissions each action needs; the trigger types a caller must list; the exit semantics
+  (0 pass, 1 fail). Adding an optional input or adding/updating Stratech's non-secret defaults while
+  keeping existing explicit `with:` callers compatible is a minor version (note: external callers
+  omitting inputs receive Stratech's defaults rather than failing closed); internal fixes,
+  dependency bumps, and message wording are patches.
 
 ## Security
 
