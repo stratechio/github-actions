@@ -1,0 +1,39 @@
+name: docker-build-push-smoke
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  docker-build-push-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate the Docker build input
+        run: printf '%s\n' 'smoke test' > test/fixtures/docker-build-push/build-input.txt
+
+      - name: Build from the caller workspace
+        id: build
+        uses: ./docker-build-push
+        with:
+          push: 'false'
+          checkout: 'false'
+          context: test/fixtures/docker-build-push
+          file: test/fixtures/docker-build-push/Fixture.Dockerfile
+
+      - name: Check that the build has no publish outputs
+        env:
+          TAGS: ${{ steps.build.outputs.tags }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          test -z "$TAGS"
+          test -z "$DIGEST"

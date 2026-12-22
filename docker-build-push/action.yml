@@ -1,0 +1,168 @@
+name: docker-build-push
+description: Build one Docker image and optionally publish it to GitHub Container Registry.
+
+inputs:
+  push:
+    description: Explicitly choose whether to publish the image (true or false).
+    required: true
+  checkout:
+    description: Check out the workflow revision before building (true or false).
+    default: 'true'
+  context:
+    description: Local build context directory relative to the workspace.
+    default: .
+  file:
+    description: Dockerfile path relative to the workspace.
+    default: Dockerfile
+  image:
+    description: Single untagged GHCR image name, used when publishing.
+    default: ghcr.io/${{ github.repository }}
+  token:
+    description: GHCR authentication token, used when publishing.
+    default: ${{ github.token }}
+  cache-mode:
+    description: GitHub Actions cache export mode (min or max).
+    default: max
+
+outputs:
+  tags:
+    description: Newline-delimited tags for the published image.
+    value: ${{ steps.metadata.outputs.tags }}
+  digest:
+    description: Digest of the published image.
+    value: ${{ inputs.push == 'true' && steps.build.outputs.digest || '' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate build inputs
+      id: validate
+      shell: bash
+      env:
+        PUSH: ${{ inputs.push }}
+        CHECKOUT: ${{ inputs.checkout }}
+        BUILD_CONTEXT: ${{ inputs.context }}
+        DOCKERFILE: ${{ inputs.file }}
+        IMAGE: ${{ inputs.image }}
+        CACHE_MODE: ${{ inputs.cache-mode }}
+      run: |
+        set -euo pipefail
+        if [[ "$PUSH" != true && "$PUSH" != false ]]; then
+          echo '::error::Set push to true or false.'
+          exit 1
+        fi
+        if [[ "$CHECKOUT" != true && "$CHECKOUT" != false ]]; then
+          echo '::error::Set checkout to true or false.'
+          exit 1
+        fi
+        if [[ "$CACHE_MODE" != min && "$CACHE_MODE" != max ]]; then
+          echo '::error::Set cache-mode to min or max.'
+          exit 1
+        fi
+        for path in "$BUILD_CONTEXT" "$DOCKERFILE"; do
+          case "$path" in
+            ''|/*|*://*|*[[:cntrl:]]*|*'{{'*)
+              echo '::error::Set context and file to local workspace-relative paths.'
+              exit 1
+              ;;
+          esac
+        done
+        if [[ "$PUSH" == true && ! "$IMAGE" =~ ^ghcr\.io/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+$ ]]; then
+          echo '::error::Set image to a single untagged ghcr.io image name.'
+          exit 1
+        fi
+
+    - name: Check out source
+      id: checkout
+      if: ${{ inputs.checkout == 'true' }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Check source paths and revision
+      id: source
+      shell: bash
+      env:
+        PUSH: ${{ inputs.push }}
+        BUILD_CONTEXT: ${{ inputs.context }}
+        DOCKERFILE: ${{ inputs.file }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+        workspace="$(realpath -- "$GITHUB_WORKSPACE")"
+        # The Docker action trims ECMAScript whitespace from both path inputs.
+        whitespace_suffix=$'([[:space:]]|\xc2\xa0|\xe1\x9a\x80|\xe2\x80[\x80-\x8a\xa8\xa9\xaf]|\xe2\x81\x9f|\xe3\x80\x80|\xef\xbb\xbf)$'
+
+        resolve_path() {
+          local resolved
+          # Keep trailing newlines in the path so validation can reject them.
+          resolved="$(realpath -- "$1" 2>/dev/null && printf '.')" || return 1
+          resolved="${resolved%$'\n.'}"
+          if [[ "$resolved" != "$workspace" && "$resolved" != "$workspace/"* ]] ||
+             [[ "$resolved" == *[[:cntrl:]]* || "$resolved" == *'{{'* ]]; then
+            return 1
+          fi
+          printf '%s' "$resolved"
+        }
+
+        if ! context="$(resolve_path "$workspace/$BUILD_CONTEXT")" || [[ ! -d "$context" || "$context" =~ $whitespace_suffix ]]; then
+          echo '::error::The context must be a directory inside the workspace.'
+          exit 1
+        fi
+        file="$workspace/$DOCKERFILE"
+        if ! directory="$(resolve_path "${file%/*}")" || ! target="$(resolve_path "$file")" ||
+           [[ ! -f "$target" || "$file" =~ $whitespace_suffix ]]; then
+          echo '::error::The file must be a regular file inside the workspace.'
+          exit 1
+        fi
+        # Keep the requested basename so BuildKit finds its companion ignore file.
+        file="$directory/${file##*/}"
+        if [[ "$PUSH" == true ]]; then
+          if ! head="$(git -C "$context" rev-parse --verify HEAD 2>/dev/null)" || [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo '::error::The build context must be checked out at the workflow SHA to publish.'
+            exit 1
+          fi
+          latest=false
+          if [[ -n "$DEFAULT_BRANCH" && "${GITHUB_REF:-}" == "refs/heads/$DEFAULT_BRANCH" ]]; then
+            latest=true
+          fi
+          printf 'latest=%s\n' "$latest" >> "$GITHUB_OUTPUT"
+        fi
+        printf 'context=%s\nfile=%s\n' "$context" "$file" >> "$GITHUB_OUTPUT"
+
+    - name: Set up Docker Buildx
+      id: buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    - name: Log in to GHCR
+      id: login
+      if: ${{ inputs.push == 'true' }}
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ inputs.token }}
+
+    - name: Generate image tags and labels
+      id: metadata
+      if: ${{ inputs.push == 'true' }}
+      uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+      with:
+        images: ${{ inputs.image }}
+        tags: |
+          type=sha,prefix=sha-,format=short
+          type=raw,value=latest,enable=${{ steps.source.outputs.latest }}
+
+    - name: Build Docker image
+      id: build
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        builder: ${{ steps.buildx.outputs.name }}
+        context: ${{ steps.source.outputs.context }}
+        file: ${{ steps.source.outputs.file }}
+        push: ${{ inputs.push }}
+        tags: ${{ steps.metadata.outputs.tags }}
+        labels: ${{ steps.metadata.outputs.labels }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=${{ inputs.cache-mode }}

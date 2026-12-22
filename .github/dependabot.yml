@@ -9,5 +9,6 @@ updates:
       - "/"
       - "/pr-attribution"
       - "/pr-issue-labels"
+      - "/docker-build-push"
     schedule:
       interval: weekly
