@@ -1,0 +1,62 @@
+name: setup-pnpm-node self-check
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: setup-pnpm-node-self-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup-pnpm-node-self-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - directory: '.'
+            install: 'true'
+          - directory: 'frontend app'
+            install: 'true'
+          - directory: 'frontend app'
+            install: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Place project fixture
+        env:
+          PROJECT_DIRECTORY: ${{ matrix.directory }}
+        run: |
+          mkdir -p -- "$PROJECT_DIRECTORY"
+          cp -R test/fixtures/pnpm-project/. "$PROJECT_DIRECTORY/"
+      - name: Set up root with defaults
+        if: matrix.directory == '.'
+        uses: ./setup-pnpm-node
+      - name: Set up nested project
+        if: matrix.directory != '.'
+        uses: ./setup-pnpm-node
+        with:
+          working-directory: ${{ matrix.directory }}
+          install: ${{ matrix.install }}
+      - name: Check project Node.js and pnpm versions
+        working-directory: ${{ matrix.directory }}
+        run: |
+          test "$(node --version)" = "v$(cat .node-version)"
+          test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager')"
+      - name: Check setup-only before caller install
+        if: matrix.install == 'false'
+        working-directory: ${{ matrix.directory }}
+        run: |
+          test ! -e node_modules
+          pnpm install --frozen-lockfile
+      - name: Verify the fixture dependency was installed
+        working-directory: ${{ matrix.directory }}
+        run: test -f node_modules/fixture-dependency/package.json

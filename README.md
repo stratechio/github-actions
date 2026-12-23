@@ -1,13 +1,14 @@
 # github-actions
 
-Composite GitHub Actions for pull-request checks and container builds. Consumers pin each action
-by commit SHA.
+Composite GitHub Actions for pull-request checks, container builds, and project setup. Consumers
+pin each action by commit SHA.
 
 | Action | Does | Caller job permissions |
 |---|---|---|
 | [`pr-attribution`](pr-attribution/action.yml) | Requires every non-exempt commit in a pull request (`base..head`) or merge-queue candidate (`origin/<base>..head`) to carry exactly one configured Git trailer with an allowed value in its final non-empty paragraph | `contents: read` |
 | [`pr-issue-labels`](pr-issue-labels/action.yml) | Copies the labels of the same-repository issues a pull request closes onto the pull request, additively, skipping configured label-name prefixes | `issues: read`, `pull-requests: write` |
 | [`docker-build-push`](docker-build-push/action.yml) | Builds a Docker image and optionally publishes it to the GitHub Container Registry (GHCR) | `contents: read`, plus `packages: write` for publishing |
+| [`setup-pnpm-node`](setup-pnpm-node/action.yml) | Sets up project-pinned pnpm and Node.js, caches the pnpm store, and optionally installs dependencies | `contents: read` for caller checkout |
 
 The PR actions ship Stratech's non-secret policy defaults so callers can omit duplicated `with:`
 blocks. All inputs are overridable. Explicitly empty or malformed policy overrides fail closed.
@@ -128,6 +129,36 @@ jobs:
           push: 'false'
 ```
 
+### Set up pnpm and Node.js
+
+Check out the caller repository first. Use a runner that supports JavaScript actions on Node 24.
+The composite selects pnpm from `package.json` and passes the validated `.node-version` file to
+`actions/setup-node`. Both files and `pnpm-lock.yaml` must be readable in the selected directory.
+
+For a root project, add this step after checkout.
+
+```yaml
+- uses: stratechio/github-actions/setup-pnpm-node@<40-hex commit sha> # vX.Y.Z
+```
+
+For a subdirectory project with a pre-install guard, keep the guard and installation in the caller.
+
+```yaml
+- uses: stratechio/github-actions/setup-pnpm-node@<40-hex commit sha> # vX.Y.Z
+  with:
+    working-directory: frontend
+    install: 'false'
+- run: node scripts/check-node.mjs
+  working-directory: frontend
+- run: pnpm install --frozen-lockfile
+  working-directory: frontend
+```
+
+Both modes use `actions/setup-node` to cache the pnpm store keyed by the selected lockfile.
+Store discovery runs from the checkout root and assumes the project uses that same store.
+The cache does not include `node_modules`. A caller-owned install later in the job can populate the
+store before the cache is saved.
+
 ### Inputs
 
 `pr-attribution`
@@ -238,6 +269,13 @@ and the `sha-<short>` tag, with `latest` added on the default branch. The `tags`
 are the newline-separated image tags and published digest. In the example, use
 `steps.image.outputs.tags` and `steps.image.outputs.digest`. Both outputs are empty in build-only runs.
 
+`setup-pnpm-node`
+
+| Input | Required | Default | Meaning |
+|---|---|---|---|
+| `working-directory` | no | `.` | Literal directory relative to the checkout workspace. Use forward slashes and keep the path inside the workspace. The job's `defaults.run.working-directory` has no effect on this input. |
+| `install` | no | `'true'` | Runs `pnpm install --frozen-lockfile` in the selected directory. Use `'false'` to set up the tools and store cache before running caller-owned guards and installation. Other values fail validation. |
+
 ## Versioning
 
 - Consumers pin a 40-hex commit SHA and keep the tag in the comment; Dependabot's `github-actions`
@@ -271,6 +309,9 @@ every caller at resolution, which surfaces as a failed required check rather tha
   pull request's own `pr-attribution` bytes through a local `uses: ./pr-attribution`.
 - The [Docker smoke workflow](.github/workflows/docker-build-push-smoke.yml) runs a build-only
   check with the pull request's `docker-build-push` action and a fixture Dockerfile.
+- The [pnpm/Node self-check workflow](.github/workflows/setup-pnpm-node-self-check.yml) exercises
+  the pull request's `setup-pnpm-node` action across root and nested fixture projects with
+  automatic and caller-owned installs.
 
 ### Release
 
@@ -294,6 +335,7 @@ git merge-base --is-ancestor "$landed" origin/main
 git cat-file -e "${landed}:pr-attribution/action.yml"
 git cat-file -e "${landed}:pr-issue-labels/action.yml"
 git cat-file -e "${landed}:docker-build-push/action.yml"
+git cat-file -e "${landed}:setup-pnpm-node/action.yml"
 git tag -a "$tag" -m "$tag" "$landed"
 git push origin "refs/tags/$tag"
 BASH

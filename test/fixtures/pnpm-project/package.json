@@ -1,0 +1,8 @@
+{
+  "name": "pnpm-project-fixture",
+  "private": true,
+  "packageManager": "pnpm@10.33.0",
+  "dependencies": {
+    "fixture-dependency": "file:./fixture-dependency"
+  }
+}
