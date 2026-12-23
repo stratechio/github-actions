@@ -1,0 +1,22 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      fixture-dependency:
+        specifier: file:./fixture-dependency
+        version: file:fixture-dependency
+
+packages:
+
+  fixture-dependency@file:fixture-dependency:
+    resolution: {directory: fixture-dependency, type: directory}
+
+snapshots:
+
+  fixture-dependency@file:fixture-dependency: {}

@@ -1,0 +1,94 @@
+name: setup-pnpm-node
+description: Set up project-pinned pnpm and Node.js, cache the pnpm store, and optionally install dependencies.
+inputs:
+  working-directory:
+    description: Workspace-relative directory containing package.json, .node-version, and pnpm-lock.yaml.
+    required: false
+    default: '.'
+  install:
+    description: Run pnpm install --frozen-lockfile when set to 'true'.
+    required: false
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Validate project inputs
+      id: project
+      shell: bash
+      env:
+        PROJECT_DIRECTORY: ${{ inputs.working-directory }}
+        INSTALL: ${{ inputs.install }}
+      run: |
+        set -euo pipefail
+        export LC_ALL=C
+
+        fail() {
+          printf '%s\n' "$1" >&2
+          exit 1
+        }
+
+        literal_directory() {
+          # setup-node interprets its cache dependency path as a glob.
+          case "$1" in
+            ''|/*|*:*|*[[:cntrl:]]*|*['\*?[]']*)
+              fail 'working-directory must be a literal workspace-relative directory.' ;;
+          esac
+        }
+
+        case "$INSTALL" in
+          true|false) ;;
+          *) fail "install must be 'true' or 'false'." ;;
+        esac
+        literal_directory "$PROJECT_DIRECTORY"
+        CDPATH= cd -P -- "$GITHUB_WORKSPACE" 2>/dev/null || fail 'GITHUB_WORKSPACE is inaccessible.'
+        workspace="$PWD"
+        prefix="${workspace%/}/"
+        CDPATH= cd -P -- "./$PROJECT_DIRECTORY" 2>/dev/null || fail 'working-directory does not exist or is inaccessible.'
+        case "$PWD" in
+          "$workspace") directory=. ;;
+          "$prefix"*) directory="./${PWD#"$prefix"}" ;;
+          *) fail 'working-directory must resolve inside GITHUB_WORKSPACE.' ;;
+        esac
+        literal_directory "$directory"
+
+        for file in package.json .node-version pnpm-lock.yaml; do
+          [[ -f "$file" && -r "$file" ]] || fail "Required project file is missing or unreadable: $file"
+        done
+        version=$(<.node-version)
+        version="${version%$'\r'}"
+        case "$version" in
+          *[[:cntrl:]]*|*'{'*|*'}'*|*'['*|*']'*|*'='*)
+            fail '.node-version must contain a single Node.js version spec.' ;;
+        esac
+        if [[ "$version" != *[[:alnum:]*]* ]]; then
+          fail '.node-version must contain a single Node.js version spec.'
+        fi
+
+        {
+          printf 'directory=%s\n' "$directory"
+          printf 'package-json=%s/package.json\n' "$directory"
+          printf 'node-version-file=%s/.node-version\n' "$directory"
+          printf 'lockfile=%s/pnpm-lock.yaml\n' "$directory"
+          printf 'install=%s\n' "$INSTALL"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Set up pnpm
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      with:
+        package_json_file: ${{ steps.project.outputs.package-json }}
+        run_install: 'false'
+        cache: 'false'
+
+    - name: Set up Node.js and cache the pnpm store
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        # Preflight rejects blank, JSON, and TOML files so setup-node never falls back to ambient Node.
+        node-version-file: ${{ steps.project.outputs.node-version-file }}
+        cache: pnpm
+        cache-dependency-path: ${{ steps.project.outputs.lockfile }}
+
+    - name: Install dependencies
+      if: steps.project.outputs.install == 'true'
+      working-directory: ${{ steps.project.outputs.directory }}
+      shell: bash
+      run: pnpm install --frozen-lockfile
