@@ -10,7 +10,10 @@ name: pr-issue-labels
 # sidebar "Development" link - exactly the set the merge will auto-close.
 # This is a snapshot on opened/edited/reopened, not a subscription to links:
 # adding a sidebar link alone does not run the workflow. After a late link,
-# edit the PR title or body to refresh labels from the current closing issues.
+# edit the PR body to refresh labels from the current closing issues (title-only
+# edits skip the job and use an isolated concurrency group so they never cancel
+# an in-flight run, stratech-ops#686). Base-branch retargeting still runs
+# because GitHub activates closing links only when targeting the default branch.
 #
 # ADDITIVE and SAME-REPO only. Labels are added, never removed, so a label put
 # on the PR by hand or by a script (automation:*) survives. stage:* describes
@@ -18,10 +21,10 @@ name: pr-issue-labels
 # Fail-closed: an API failure fails the run instead of silently leaving the PR
 # unlabeled.
 #
-# Managed caller: the copy runs from the composite action pinned below; the
-# excluded prefixes are the policy and live here. Only the commit SHA and
-# version comment on the `uses:` line may differ between repositories
-# (Dependabot bumps them). Reference and maintenance procedure:
+# Managed caller: the copy and default `stage:` prefix exclusion live in the
+# pinned composite action (v2.1.0+). Only the commit SHA and version comment on
+# the `uses:` line may differ between repositories (Dependabot bumps them; keep
+# pins >= v2.1.0 when omitting `with:`). Reference and maintenance procedure:
 # https://github.com/stratechio/stratech-ops/blob/main/engineering/github/INDEX.md
 
 on:
@@ -29,11 +32,12 @@ on:
     types: [opened, edited, reopened]
 
 concurrency:
-  group: pr-issue-labels-${{ github.ref }}
+  group: ${{ (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null) && format('pr-issue-labels-{0}', github.ref) || format('pr-issue-labels-skip-{0}', github.run_id) }}
   cancel-in-progress: true
 
 jobs:
   inherit:
+    if: github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null
     runs-on: ubuntu-24.04
     permissions:
       issues: read
@@ -41,6 +45,4 @@ jobs:
 
     steps:
       - name: Copy the closing issues' labels onto the pull request
-        uses: stratechio/github-actions/pr-issue-labels@822f77f9d687d02d7196ad44ee67f75580842513 # v1.1.0
-        with:
-          exclude-label-prefixes: "stage:"
+        uses: stratechio/github-actions/pr-issue-labels@247f86e61b85a5780fa280c82fea46037aa53d76 # v2.1.0
