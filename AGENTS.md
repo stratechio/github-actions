@@ -47,7 +47,7 @@ standing brief for agents changing the repository.
 | `test/*.test.sh`, `test/run.sh` | Bash wrappers around Python `unittest` suites (PyYAML `BaseLoader`, stub `gh`, real `jq` and `git`) |
 | `.github/workflows/ci.yml` | Required checks `test` and `actionlint` |
 | `.github/workflows/self-check.yml` | Runs the pull request's own `pr-attribution` bytes through a local `uses:` |
-| `.github/workflows/docker-build-push-smoke.yml` | Exercises the local Docker action in build-only mode |
+| `.github/workflows/docker-build-push-smoke.yml` | Required check `docker-build-push-smoke` (build-only); on pushes to `main`, `docker-build-push-publish-smoke` publishes and verifies a smoke image, which the release script requires when the Docker action changed |
 | `.github/workflows/setup-pnpm-node-self-check.yml` | Exercises root and nested pnpm setup, install, and setup-only on hosted runners |
 | `.github/workflows/pr-attribution.yml`, `pr-issue-labels.yml` | This repository's own consumer-form callers, pinned like every other consumer's |
 | `.github/dependabot.yml` | Weekly `github-actions` updates for the workflows and each action directory |
