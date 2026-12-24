@@ -121,6 +121,14 @@ class BehaviorTest(unittest.TestCase):
             if marker is not None:
                 self.assertNotIn(marker, log)
 
+    def commit(self, directory, message):
+        git = ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+               '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false']
+        for args in (['init', '-q'], ['commit', '-qm', message, '--allow-empty']):
+            subprocess.run(git + args, env=self.env, cwd=directory, check=True)
+        return subprocess.check_output(git + ['rev-parse', 'HEAD'], env=self.env,
+                                       cwd=directory, text=True).strip()
+
     def test_validate_modes_and_overrides(self):
         for inputs in ({}, {'PUSH': 'true'}, {'CHECKOUT': 'false', 'BUILD_CONTEXT': 'site context',
                                              'DOCKERFILE': 'docker/Containerfile', 'CACHE_MODE': 'min',
@@ -178,12 +186,7 @@ class BehaviorTest(unittest.TestCase):
     def test_publish_requires_a_checkout_at_the_event_sha(self):
         (self.workspace / 'Dockerfile').touch()
         self.run_step('source', PUSH='true', reject='workflow sha')
-        git = ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-               '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false']
-        for args in (['init', '-q'], ['commit', '-qm', 'Fixture', '--allow-empty']):
-            subprocess.run(git + args, env=self.env, cwd=self.workspace, check=True)
-        head = subprocess.check_output(git + ['rev-parse', 'HEAD'], env=self.env,
-                                       cwd=self.workspace, text=True).strip()
+        head = self.commit(self.workspace, 'Fixture')
         self.run_step('source', PUSH='true', reject='workflow sha')
         self.assertFalse(self.output.exists(), 'a mismatched source emitted build outputs')
         for ref, branch, latest in (
@@ -195,6 +198,15 @@ class BehaviorTest(unittest.TestCase):
                 self.output.unlink(missing_ok=True)
                 self.run_step('source', PUSH='true', GITHUB_SHA=head, GITHUB_REF=ref, DEFAULT_BRANCH=branch)
                 self.assertIn(f'latest={latest}', self.output.read_text().splitlines())
+
+    def test_publish_checks_the_repository_that_holds_the_context(self):
+        (self.workspace / 'Dockerfile').touch()
+        nested = self.workspace / 'nested'
+        nested.mkdir()
+        head = self.commit(self.workspace, 'Workspace')
+        self.assertNotEqual(self.commit(nested, 'Nested'), head)
+        self.run_step('source', PUSH='true', BUILD_CONTEXT='nested', GITHUB_SHA=head, reject='workflow sha')
+        self.assertFalse(self.output.exists(), 'a mismatched nested source emitted build outputs')
 
 
 unittest.main(verbosity=2)
