@@ -25,7 +25,7 @@ name: pr-attribution
 on:
   pull_request:
     branches: [main]
-    types: [opened, edited, reopened, synchronize]
+    types: [opened, reopened, synchronize]
   merge_group:
     types: [checks_requested]
 concurrency:
@@ -46,10 +46,11 @@ on:
   pull_request:
     types: [opened, edited, reopened]
 concurrency:
-  group: pr-issue-labels-${{ github.ref }}
+  group: ${{ (github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null) && format('pr-issue-labels-{0}', github.ref) || format('pr-issue-labels-skip-{0}', github.run_id) }}
   cancel-in-progress: true
 jobs:
   inherit:
+    if: github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null
     runs-on: ubuntu-24.04
     permissions:
       issues: read
@@ -80,14 +81,23 @@ with it:
 ```
 
 A composite action cannot add triggers or permissions: the caller lists every activity type its
-policy relies on and declares the permissions above. For `pr-attribution`, `synchronize` re-checks
-new commits. `edited` fires on a title or body edit, which changes nothing the action reads, and on a
-base-branch change, which changes the commit range: without `edited`, a retargeted pull request keeps
-its previous result until its next push or merge-queue run. The `merge_group`
-trigger is needed only where a merge queue requires the check; without a queue the trigger never
-fires, and `pr-attribution` needs only `contents: read` on both events. `pr-issue-labels` reads the
-closing links present at the triggering event; a link added later in the sidebar takes effect on the
-next `edited` run.
+policy relies on and declares the permissions above.
+
+For `pr-attribution`, list `opened`, `reopened`, and `synchronize`, which re-checks new commits.
+`edited` is optional and the example omits it: title and body edits change nothing the action reads,
+so they cost no runs. A base-branch change also fires only `edited`. Without it, a pull request
+opened against another base and retargeted to `main` has no result until its next push or reopen, so
+a required check keeps it blocked. If `branches` covers several bases, a pull request retargeted
+between them keeps the result for its old commit range; list `edited` there. Do not filter `edited`
+with a job-level `if:` on a required check, because GitHub reports a skipped job as successful.
+
+The `merge_group` trigger is needed only where a merge queue requires the check; without a queue the
+trigger never fires, and `pr-attribution` needs only `contents: read` on both events.
+
+`pr-issue-labels` needs `edited`, because a body edit or base-branch change can change the closing
+links. The job's `if:` skips title-only edits, and their separate concurrency group keeps them from
+cancelling an active run. A link added later in the sidebar takes effect on the next body edit,
+base-branch change, or reopen.
 
 ### Container builds
 
@@ -233,9 +243,9 @@ v2 checks commit messages only, for the trailer above. To move a caller from v1 
 1. Replace `patterns` with `trailer-key`, `allowed-values`, and `exempt-author-email-patterns`
    (`[]` for none). Nothing in v2 replaces the pattern scan.
 2. Drop `pull-requests: read` from the job's permissions; v2 makes no API call.
-3. Decide on `edited` in the `pull_request` types. v2 reads no title or body, so a title or body
-   edit only repeats the same result, but `edited` also covers a base-branch change (see above).
-   Without a merge queue, keep it to re-check a retargeted pull request.
+3. Remove `edited` from the `pull_request` types unless `branches` covers several bases. v2 reads no
+   title or body, so those edits only repeat the same result. See the retargeting tradeoff under
+   [Usage](#usage).
 4. Add the trailer to every non-exempt commit in an open pull request before making the upgraded
    check required.
 
