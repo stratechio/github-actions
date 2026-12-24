@@ -99,6 +99,9 @@ name: Publish image
 on:
   push:
     branches: [main]
+concurrency:
+  group: publish-image-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   publish:
     runs-on: ubuntu-24.04
@@ -111,6 +114,10 @@ jobs:
         with:
           push: 'true'
 ```
+
+The concurrency group keeps publishes for a ref from overlapping, so a slow run cannot overwrite the
+`latest` of a newer run that started after it. GitHub keeps one waiting run per group and cancels it
+when another arrives, so that commit gets no image; re-running an older run still moves `latest` back.
 
 Use a `pull_request` workflow for build-only verification. Registry login and metadata generation
 run only when publishing.
