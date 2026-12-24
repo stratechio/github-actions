@@ -312,7 +312,9 @@ every caller at resolution, which surfaces as a failed required check rather tha
 - CI runs the suites and `actionlint` on every pull request; `self-check` additionally executes the
   pull request's own `pr-attribution` bytes through a local `uses: ./pr-attribution`.
 - The [Docker smoke workflow](.github/workflows/docker-build-push-smoke.yml) runs a build-only
-  check with the pull request's `docker-build-push` action and a fixture Dockerfile.
+  check with the pull request's `docker-build-push` action and a fixture Dockerfile. On every push
+  to `main` it also publishes a smoke image to GHCR and compares its tags, digest, and revision
+  label with the action's outputs and the commit.
 - The [pnpm/Node self-check workflow](.github/workflows/setup-pnpm-node-self-check.yml) exercises
   the pull request's `setup-pnpm-node` action across root and nested fixture projects with
   automatic and caller-owned installs.
@@ -331,7 +333,7 @@ pr=NUMBER
 tag=vX.Y.Z
 [[ "$pr" =~ ^[0-9]+$ ]]
 [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-git fetch origin main
+git fetch --tags origin main
 landed="$(gh api "repos/stratechio/github-actions/pulls/$pr" \
   --jq 'select(.merged == true and .base.ref == "main") | .merge_commit_sha')"
 test -n "$landed"
@@ -340,12 +342,27 @@ git cat-file -e "${landed}:pr-attribution/action.yml"
 git cat-file -e "${landed}:pr-issue-labels/action.yml"
 git cat-file -e "${landed}:docker-build-push/action.yml"
 git cat-file -e "${landed}:setup-pnpm-node/action.yml"
+previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$landed")"
+if ! git diff --quiet "$previous" "$landed" -- docker-build-push; then
+  smoke="$(gh api "repos/stratechio/github-actions/commits/$landed/check-runs?check_name=docker-build-push-publish-smoke&filter=latest" \
+    --jq '[.check_runs[] | select(.app.slug == "github-actions") | .conclusion] | first // "missing"')"
+  if [[ "$smoke" != success ]]; then
+    echo "docker-build-push changed since $previous, but its publish smoke result on $landed is: $smoke" >&2
+    exit 1
+  fi
+fi
 git tag -a "$tag" -m "$tag" "$landed"
 git push origin "refs/tags/$tag"
 BASH
 ```
 
 Replace `NUMBER` with the merged release PR number and `vX.Y.Z` with the release version.
+
+If `docker-build-push` changed since the previous tag, the script stops unless the
+`docker-build-push-publish-smoke` job succeeded on the landed commit. `missing` means the job has not
+finished or never ran on that commit. Wait for a running job, or re-run a failed one, and start the
+script again. A commit that landed before the job existed cannot pass; release a later one.
+
 Consumers resolve the commit with `git rev-parse vX.Y.Z^{}`. Optionally publish a GitHub release with
 `gh release create vX.Y.Z --verify-tag` after the tag is pushed.
 

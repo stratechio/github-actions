@@ -37,3 +37,58 @@ jobs:
         run: |
           test -z "$TAGS"
           test -z "$DIGEST"
+
+  # Runs the login and metadata steps, which the build-only job skips. The
+  # release script in README.md looks this job up by name. Do not make it a
+  # required check: it is skipped on pull requests, and a skipped job passes.
+  docker-build-push-publish-smoke:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}/docker-build-push-smoke
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate the Docker build input
+        run: printf '%s\n' 'smoke test' > test/fixtures/docker-build-push/build-input.txt
+
+      - name: Publish the smoke image
+        id: publish
+        uses: ./docker-build-push
+        with:
+          push: 'true'
+          checkout: 'false'
+          context: test/fixtures/docker-build-push
+          file: test/fixtures/docker-build-push/Fixture.Dockerfile
+          image: ${{ env.IMAGE }}
+
+      - name: Compare the published image with the action outputs
+        env:
+          TAGS: ${{ steps.publish.outputs.tags }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          sha_tag="$IMAGE:sha-${GITHUB_SHA::7}"
+          expected_tags="$(printf '%s\n' "$sha_tag" "$IMAGE:latest" | sort)"
+          if [[ "$(sort <<< "$TAGS")" != "$expected_tags" ]]; then
+            printf '::error::Unexpected tags output.\nExpected:\n%s\nActual:\n%s\n' "$expected_tags" "$TAGS"
+            exit 1
+          fi
+          # Another run can move latest, so read only the commit's own tag.
+          registry_digest="$(docker buildx imagetools inspect "$sha_tag" --format '{{.Manifest.Digest}}')"
+          if [[ -z "$DIGEST" || "$registry_digest" != "$DIGEST" ]]; then
+            echo "::error::Digest output '$DIGEST' does not match registry digest '$registry_digest'."
+            exit 1
+          fi
+          revision="$(docker buildx imagetools inspect "$IMAGE@$DIGEST" \
+            --format '{{index .Image.Config.Labels "org.opencontainers.image.revision"}}')"
+          if [[ "$revision" != "$GITHUB_SHA" ]]; then
+            echo "::error::Image revision label '$revision' does not match commit '$GITHUB_SHA'."
+            exit 1
+          fi

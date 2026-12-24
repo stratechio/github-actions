@@ -3,6 +3,7 @@ name: ci
 # Required checks on main: `test` runs the behaviour and wiring suites under
 # test/, `actionlint` lints the workflow files. The action shell itself is
 # covered by the suites (actionlint does not read action.yml run blocks).
+# `attribution` and `docker-build-push-smoke` are required from their own workflows.
 
 on:
   pull_request:
