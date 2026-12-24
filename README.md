@@ -158,9 +158,10 @@ Both modes use `actions/setup-node` to cache the pnpm store keyed by the selecte
 Store discovery runs from the checkout root and assumes the project uses that same store.
 The cache does not include `node_modules`.
 
-With `install: 'false'`, run the install later in the same job. Without it, the cache save fails the
-job when no cache entry exists yet. Jobs that need only Node.js should use `actions/setup-node`
-directly.
+With `install: 'false'`, run the install later in the same job. Without it, when no cache entry
+exists yet, the cache save either fails the job or saves a store without the project's dependencies,
+which later jobs reuse until the lockfile changes. Jobs that need only Node.js should use
+`actions/setup-node` directly.
 
 ### Inputs
 
