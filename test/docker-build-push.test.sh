@@ -173,8 +173,18 @@ class BehaviorTest(unittest.TestCase):
         (self.workspace / 'Dockerfile\n').touch()
         (self.workspace / 'linebreak').symlink_to('Dockerfile\n')
         self.run_step('source', DOCKERFILE='linebreak', reject='file')
-        (self.workspace / 'Dockerfile\u00a0').touch()
-        self.run_step('source', DOCKERFILE='Dockerfile\u00a0', LC_ALL='C', reject='file')
+        # Without its own LC_ALL, the step misses some of these in a UTF-8 locale:
+        # both with Bash 3.2 on macOS, only U+202F with Bash 5 and glibc.
+        for space in ('\u00a0', '\u202f'):
+            (self.workspace / f'Dockerfile{space}').touch()
+            (self.workspace / f'site{space}').mkdir()
+            for locale in ('C', 'C.UTF-8'):
+                with self.subTest(space=ascii(space), locale=locale):
+                    self.run_step('source', DOCKERFILE=f'Dockerfile{space}', LC_ALL=locale, reject='file')
+                    self.run_step('source', BUILD_CONTEXT=f'site{space}', LC_ALL=locale, reject='context')
+        (self.workspace / 'site {{name}}').mkdir()
+        (self.workspace / 'template').symlink_to('site {{name}}', target_is_directory=True)
+        self.run_step('source', BUILD_CONTEXT='template', reject='context')
         outside = self.root / 'outside-dockerfile'
         outside.touch()
         (self.workspace / 'outside').symlink_to(outside)
