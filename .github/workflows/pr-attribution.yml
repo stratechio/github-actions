@@ -44,4 +44,4 @@ jobs:
 
     steps:
       - name: Check commits for required Agent trailer
-        uses: stratechio/github-actions/pr-attribution@247f86e61b85a5780fa280c82fea46037aa53d76 # v2.1.0
+        uses: stratechio/github-actions/pr-attribution@2a157e278ded1dec6da10b7f8b5b8ea4162da0e3 # v2.2.0
